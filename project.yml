@@ -18,6 +18,7 @@ settings:
       - $(SRCROOT)/src/yh
       - $(SRCROOT)/third_party/darksword/XPF/src
       - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/include
+      - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/choma-include
       - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/src
     OTHER_LDFLAGS: -lcompression -lz -Wl,-undefined,dynamic_lookup
 targets:
