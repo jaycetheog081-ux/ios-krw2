@@ -1,0 +1,63 @@
+name: build-ipa
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build.yml'
+      - 'project.yml'
+      - 'entitlements.plist'
+      - 'src/**'
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show toolchain
+        run: xcodebuild -version
+      - name: Fetch XPF static libs
+        run: sh scripts/fetch-xpf-libs.sh || echo "fetch skipped"
+      - name: Install xcodegen + ldid
+        run: brew install xcodegen ldid
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ios-krw2.xcodeproj -scheme ios-krw2 \
+            -sdk iphoneos -configuration Release \
+            -derivedDataPath dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO \
+            build 2>&1 | tee build.log | tail -60
+      - name: Package ipa
+        run: |
+          set -e
+          APP=$(find dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "app=$APP"
+          EXEC="$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          echo "exec=$EXEC"
+          ldid -e "$EXEC" > /dev/null 2>&1 && echo "已有 entitlements"
+          ldid -S"$GITHUB_WORKSPACE/entitlements.plist" "$EXEC"
+          echo "--- 签名后的 entitlements ---"
+          ldid -e "$EXEC"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          cp entitlements.plist Payload/entitlements.plist
+          zip -qry ios-krw2.ipa Payload
+          ls -l ios-krw2.ipa
+      - name: Upload ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-krw2-ipa
+          path: ios-krw2.ipa
+          if-no-files-found: error
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore

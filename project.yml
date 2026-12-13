@@ -1,0 +1,50 @@
+name: ios-krw2
+options:
+  bundleIdPrefix: com.local
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    CLANG_ENABLE_OBJC_ARC: YES
+    ENABLE_BITCODE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    OTHER_CFLAGS: -Wno-implicit-function-declaration -Wno-everything -Wno-error
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/src
+      - $(SRCROOT)/src/kexploit
+      - $(SRCROOT)/src/yh
+      - $(SRCROOT)/third_party/darksword/XPF/src
+      - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/include
+      - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/src
+    OTHER_LDFLAGS: -lcompression -lz -Wl,-undefined,dynamic_lookup
+targets:
+  ios-krw2:
+    type: application
+    platform: iOS
+    sources:
+      - path: src
+      - path: third_party/darksword/XPF/src
+        excludes:
+          - cli/**
+      - path: third_party/darksword/XPF/external/ChOma/src
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.iokrw2
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: NO
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: KRW2
+        CFBundleExecutable: ios-krw2
+        CFBundleIdentifier: com.local.iokrw2
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities: [arm64]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        MinimumOSVersion: "15.0"
