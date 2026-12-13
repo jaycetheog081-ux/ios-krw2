@@ -14,6 +14,8 @@
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
 
+extern uint64_t rwSocketPcb;
+
 // XPF（darksword 自带源码）
 extern int  xpf_start_with_kernel_path(const char *kernelPath);
 extern uint64_t xpf_item_resolve(const char *name);
