@@ -22,7 +22,8 @@ extern "C" {
 int      dlkerncache(const char *path);          // 0 成功；内置表命中直接返回 0
 const char *lastkernerror(void);                 // 上次错误串
 void     setkernerror(const char *fmt, ...);
-int      offsets_init(void);                     // 把解析结果装进 off_*
+void     offsets_init(void);                     // darksword 静态表（XPF 结果另行应用）
+int      xpf_offsets_init(void);                 // 用 XPF 结果覆盖 off_*
 int      install_builtin_kernel_symbol_offsets(void); // 内置表匹配，返回 1 命中
 
 int      ds_run(void);                           // 执行内核利用
