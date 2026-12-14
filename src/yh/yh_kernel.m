@@ -258,6 +258,16 @@ int yh_probe_target(const char *name) {
                 uint64_t t2 = proc_task(p);
                 snprintf(b, sizeof(b), "[probe] FOUND %s proc=%#llx task=%#llx\n", name, p, t2);
                 log_write(b);
+
+                uint64_t map = ds_kread64(t2 + off_task_map);
+                snprintf(b, sizeof(b), "[probe] task->map(+%#x)=%#llx\n", off_task_map, map);
+                log_write(b);
+                for (uint32_t o = 0; o < 0x80; o += 8) {
+                    uint64_t v = ds_kread64(map + o);
+                    if (!v) continue;
+                    snprintf(b, sizeof(b), "[probe] map+%#04x = %#llx\n", o, v);
+                    log_write(b);
+                }
                 return 0;
             }
         }
