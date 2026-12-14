@@ -252,6 +252,24 @@ int yh_probe_target(const char *name) {
         log_write("[探测] 读文件头失败\n");
         return -4;
     }
+
+    // SDK(1.23.0) 里 UEPointers 是绝对地址，减去 0x100000000 得到相对基址偏移
+    const struct { const char *name; uint64_t sdk; } ptrs[] = {
+        { "World",       0x113e92db8ULL },
+        { "UObjectArray",0x109a7b4c0ULL },
+        { "Engine",      0x109b171c8ULL },
+        { "Names",       0x10f45c000ULL },
+    };
+    for (int i = 0; i < 4; i++) {
+        uint64_t off = ptrs[i].sdk - 0x100000000ULL;
+        uint64_t v = 0;
+        if (cg_read(base + off, &v, 8)) {
+            snprintf(b, sizeof(b), "[指针] %s base+%#llx -> %#llx\n", ptrs[i].name, (unsigned long long)off, (unsigned long long)v);
+        } else {
+            snprintf(b, sizeof(b), "[指针] %s base+%#llx 读失败\n", ptrs[i].name, (unsigned long long)off);
+        }
+        log_write(b);
+    }
     return 0;
 }
 
