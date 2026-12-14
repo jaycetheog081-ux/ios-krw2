@@ -36,6 +36,7 @@ static ds_progress_cb g_log = NULL;
 
 static id       g_kernelcache_path = nil;
 static int      g_xpf_started = 0;
+static int      g_force_parse = 0;
 
 static void yh_logf(const char *fmt, ...) {
     char buf[1024];
@@ -135,7 +136,7 @@ static int resolve_important_symbols(void) {
 int dlkerncache(const char *path) {
     g_err[0] = 0;
 
-    if (install_builtin_kernel_symbol_offsets()) {
+    if (!g_force_parse && install_builtin_kernel_symbol_offsets()) {
         yh_logf("(builtin) kernel offsets resolved from builtin table");
         yh_logf("builtin offsets table hit, skip download+parse");
         return 0;
@@ -215,28 +216,44 @@ int xpf_offsets_init(void) {
 #pragma mark - 目标进程探测
 
 int yh_probe_target(const char *name) {
-    char b[160];
-    uint64_t proc = proc_find_by_name(name);
-    snprintf(b, sizeof(b), "[probe] proc_find(%s) = %#llx\n", name, proc);
-    log_write(b);
-    if (!proc) return -1;
+    char b[200];
 
-    uint64_t task = proc_task(proc);
-    snprintf(b, sizeof(b), "[probe] proc_task = %#llx\n", task);
-    log_write(b);
-    if (!task) return -2;
-
-    uint64_t map = ds_kread64(task + off_task_map);
-    snprintf(b, sizeof(b), "[probe] task->map = %#llx (off=%#x)\n", map, off_task_map);
-    log_write(b);
-    if (!map) return -3;
-
-    for (uint32_t o = 0x30; o <= 0x60; o += 8) {
-        uint64_t v = ds_kread64(map + o);
-        snprintf(b, sizeof(b), "[probe] map+%#x = %#llx\n", o, v);
+    if (!g_xpf_started) {
+        log_write("[probe] xpf not started, force parse kernelcache\n");
+        g_force_parse = 1;
+        NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        NSString *kc = [doc stringByAppendingPathComponent:@"kernelcache"];
+        int rc = dlkerncache(kc.fileSystemRepresentation);
+        snprintf(b, sizeof(b), "[probe] dlkerncache rc=%d err=%s\n", rc, lastkernerror());
         log_write(b);
+        if (rc != 0) return -1;
     }
-    return 0;
+
+    uint64_t allproc = xpf_item_resolve("kernelSymbol.allproc");
+    snprintf(b, sizeof(b), "[probe] allproc=%#llx\n", allproc);
+    log_write(b);
+    if (!allproc) return -2;
+
+    uint64_t p = ds_kread64(allproc);
+    int n = 0;
+    while (p && n < 400) {
+        char nm[32] = {0};
+        ds_kreadbuf(p + off_proc_p_name, nm, 32);
+        if (nm[0]) {
+            snprintf(b, sizeof(b), "[probe] %d proc=%#llx name=%s\n", n, p, nm);
+            log_write(b);
+            if (strcmp(nm, name) == 0) {
+                uint64_t task = proc_task(p);
+                snprintf(b, sizeof(b), "[probe] FOUND %s proc=%#llx task=%#llx\n", name, p, task);
+                log_write(b);
+                return 0;
+            }
+        }
+        p = ds_kread64(p + off_proc_p_list_le_next);
+        n++;
+    }
+    log_write("[probe] not found in allproc\n");
+    return -3;
 }
 
 #pragma mark - ds_* 包装
