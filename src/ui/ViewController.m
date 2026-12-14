@@ -10,6 +10,12 @@
 @implementation ViewController
 
 static void append_log(const char *s) {
+    {
+        NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        NSString *lp = [doc stringByAppendingPathComponent:@"krw2.log"];
+        FILE *f = fopen(lp.fileSystemRepresentation, "a");
+        if (f) { fputs(s, f); fputc(10, f); fclose(f); }
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         ViewController *vc = (ViewController *)[[UIApplication sharedApplication].keyWindow rootViewController];
         if (![vc isKindOfClass:[ViewController class]]) return;
