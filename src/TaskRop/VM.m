@@ -218,7 +218,8 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
     kwrite32(object->address + off_vm_object_ref_count, refCount);
     
     entry.vme_object_or_delta = (uint32_t)packedPointer;
-    entry.vme_offset = object->objectOffset;
+    // vme_offset 存的是 object 内的页号；这里要的是目标页在 object 里的页号
+    entry.vme_offset = (uint32_t)(object->entryOffset >> 12);
  
     kwrite_zone_element(nextAddr, &entry, sizeof(struct vm_map_entry));
  
@@ -228,7 +229,7 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
  
     ret = mach_vm_map(mach_task_self_, &mappedAddr, PAGE_SIZE, 0,
                        VM_FLAGS_ANYWHERE, memoryObject,
-                       (memory_object_offset_t)object->entryOffset,
+                       (memory_object_offset_t)0,
                        FALSE, curProt, maxProt, VM_INHERIT_NONE);
     if (ret != KERN_SUCCESS) {
         printf("[%s:%d] mach_vm_map failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
