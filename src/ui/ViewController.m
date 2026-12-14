@@ -12,8 +12,14 @@
 static void append_log(const char *s) {
     dispatch_async(dispatch_get_main_queue(), ^{
         ViewController *vc = (ViewController *)[[UIApplication sharedApplication].keyWindow rootViewController];
-        if ([vc isKindOfClass:[ViewController class]]) {
-            vc.log.text = [vc.log.text stringByAppendingFormat:@"%s\n", s];
+        if (![vc isKindOfClass:[ViewController class]]) return;
+        NSString *line = [NSString stringWithUTF8String:s];
+        if (!line) line = [[NSString alloc] initWithBytes:s length:strlen(s) encoding:NSISOLatin1StringEncoding];
+        if (!line.length) return;
+        vc.log.text = [vc.log.text stringByAppendingFormat:@"%@\n", line];
+        if (vc.log.text.length > 0) {
+            NSRange r = NSMakeRange(vc.log.text.length - 1, 1);
+            [vc.log scrollRangeToVisible:r];
         }
     });
 }
@@ -39,7 +45,7 @@ static void progress_cb(const char *msg) { append_log(msg); }
 
     ds_set_progress_callback(progress_cb);
     ds_set_log_callback(progress_cb);
-    append_log("就绪，点「初始化内核」");
+    append_log("Ready. Tap the button.");
 }
 
 - (void)viewDidLayoutSubviews {
@@ -52,7 +58,7 @@ static void progress_cb(const char *msg) { append_log(msg); }
 - (void)run {
     if (self.running) return;
     self.running = YES;
-    append_log("Kernelcache 开始下载 / 解析…");
+    append_log("Kernelcache start download / parse...");
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
@@ -65,15 +71,15 @@ static void progress_cb(const char *msg) { append_log(msg); }
             return;
         }
 
-        append_log("Kernelcache 解析成功");
+        append_log("Kernelcache parsed ok");
         xpf_offsets_init();
 
-        append_log("开始初始化 KRW");
+        append_log("Start KRW init");
         int r2 = ds_run();
         if (r2 != 0) {
-            append_log([[NSString stringWithFormat:@"KRW 失败 rc=%d", r2] UTF8String]);
+            append_log([[NSString stringWithFormat:@"KRW failed rc=%d", r2] UTF8String]);
         } else {
-            append_log([[NSString stringWithFormat:@"KRW 初始化成功 base=0x%llx slide=0x%llx",
+            append_log([[NSString stringWithFormat:@"KRW init success base=0x%llx slide=0x%llx",
                          ds_get_kernel_base(), ds_get_kernel_slide()] UTF8String]);
         }
         dispatch_async(dispatch_get_main_queue(), ^{ self.running = NO; });

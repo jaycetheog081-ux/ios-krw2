@@ -14,6 +14,9 @@
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
 
+// kexploit_opa334.h 把 printf 换成了 log_write，这里绕开
+#undef printf
+
 extern uint64_t rwSocketPcb;
 
 // XPF（darksword 自带源码）
@@ -38,7 +41,9 @@ static void yh_logf(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    printf("%s\n", buf);
+    fputs(buf, stdout);
+    fputc(10, stdout);
+    fflush(stdout);
     if (g_log) g_log(buf);
 }
 
@@ -77,7 +82,7 @@ int install_builtin_kernel_symbol_offsets(void) {
     yh_logf("[builtin] machine=%s kern=%s os=%ld.%ld", machine, kernver, (long)major, (long)minor);
 
     if (!machine[0] || !kernver[0]) {
-        yh_logf("[builtin] sysctl 取不到，放弃");
+        yh_logf("[builtin] sysctl failed, give up");
         return 0;
     }
 
@@ -86,7 +91,7 @@ int install_builtin_kernel_symbol_offsets(void) {
         if (major == 17 && minor > 7) return 0;
         if (major == 18 && minor > 7) return 0;
         if (major == 26 && minor > 7) return 0;
-        yh_logf("[builtin] 命中 %ld.%ld，跳过下载+解析", (long)major, (long)minor);
+        yh_logf("[builtin] hit %ld.%ld, skip download+parse", (long)major, (long)minor);
         return 1;
     }
     return 0;
