@@ -219,9 +219,12 @@ int yh_probe_target(const char *name) {
     char b[220];
 
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
+    if (!soc) soc = ds_kread64(rwSocketPcb + 0x28);   // YH 的 fallback
+    if (!soc) soc = ds_kread64(rwSocketPcb + 0x38);
     snprintf(b, sizeof(b), "[探测] rwSocketPcb=%#llx +%#x -> socket=%#llx\n", rwSocketPcb, off_inpcb_inp_socket, soc);
     log_write(b);
     uint64_t th  = ds_kread64(soc + off_socket_so_background_thread);
+    if (!th) th = ds_kread64(soc + 0x2a8);            // 相邻版本偏移
     snprintf(b, sizeof(b), "[探测] socket+%#x -> thread=%#llx\n", off_socket_so_background_thread, th);
     log_write(b);
     uint64_t tro = ds_kread64(th + off_thread_t_tro);
