@@ -517,6 +517,35 @@ static int yh_pov_ok(uint64_t pov, float outLoc[3], float outRot[3], float *outF
 
 typedef struct { char name[48]; int cnt; } yh_clsrec;
 
+// POV 自发现：先用 SDK 的 0x340+0x10，再按 FMinimalViewInfo 的特征扫相机管理器
+static uint32_t g_pov_off = 0;
+
+static int yh_find_pov(uint64_t pcm, uint32_t *outOff, float loc[3], float rot[3], float *fov)
+{
+    static const uint32_t known[2] = { 0x340 + 0x10, 0x950 + 0x10 };
+    for (int i = 0; i < 2; i++) {
+        if (yh_pov_ok(pcm + known[i], loc, rot, fov)) { *outOff = known[i]; return 1; }
+    }
+    for (uint32_t o = 0x100; o < 0xA00; o += 8) {
+        uint8_t b[0x40];
+        if (!cg_read(pcm + o, b, sizeof(b))) continue;
+        float x = yhf(b), y = yhf(b + 4), z = yhf(b + 8);
+        float p = yhf(b + 0x18), ya = yhf(b + 0x1c), r = yhf(b + 0x20), f = yhf(b + 0x24);
+        if (!(f > 20.f && f < 130.f)) continue;
+        if (!(p > -89.9f && p < 89.9f)) continue;
+        if (!(ya > -180.f && ya < 180.f)) continue;
+        if (!(fabsf(r) < 1.f)) continue;
+        if (!(fabsf(x) < 1e6f && fabsf(y) < 1e6f && fabsf(z) < 1e6f)) continue;
+        if (x == 0.f && y == 0.f && z == 0.f) continue;
+        *outOff = o;
+        loc[0] = x; loc[1] = y; loc[2] = z;
+        rot[0] = p; rot[1] = ya; rot[2] = r;
+        *fov = f;
+        return 1;
+    }
+    return 0;
+}
+
 int yh_probe_target(const char *name) {
     char b[320];
 
@@ -722,19 +751,44 @@ int yh_probe_target(const char *name) {
     }
 
     uint64_t local = 0, pcm = 0;
+    uint64_t candA[4] = {0}, candM[4] = {0};
+    int nCandA = 0;
     for (uint32_t i = 0; i < limit; i++) {
         uint64_t q = 0;
         if (!actors[i]) continue;
         if (!cg_read(actors[i] + 0xB0, &q, 8) || !yh_is_heap(q)) continue;
+        if (nCandA < 4) { candA[nCandA] = actors[i]; candM[nCandA] = q; nCandA++; }
+        uint32_t poff = 0;
         float loc[3], rot[3], fov = 0;
-        if (!yh_pov_ok(q + 0x340 + 0x10, loc, rot, &fov)) continue;
+        if (!yh_find_pov(q, &poff, loc, rot, &fov)) continue;
         local = actors[i];
         pcm = q;
-        snprintf(b, sizeof(b), "[本地] actor=%#llx（第 %u 个）class=%s cameraMgr=%#llx\n",
+        g_pov_off = poff;
+        snprintf(b, sizeof(b), "[本地] actor=%#llx（第 %u 个）class=%s cameraMgr=%#llx pov+%#x\n",
                  (unsigned long long)local, i, yh_obj_name(local, nb, sizeof(nb)),
-                 (unsigned long long)pcm);
+                 (unsigned long long)pcm, poff);
         log_write(b);
         break;
+    }
+
+    // 没找到本地玩家：把 +0xB0 有值的角色和它后面的字节打出来，下一版按这个改
+    if (!local && nCandA) {
+        for (int k = 0; k < nCandA; k++) {
+            snprintf(b, sizeof(b), "[候选角色] %#llx class=%s cameraMgr=%#llx\n",
+                     (unsigned long long)candA[k], yh_obj_name(candA[k], nb, sizeof(nb)),
+                     (unsigned long long)candM[k]);
+            log_write(b);
+        }
+        uint8_t d[0x80];
+        if (cg_read(candM[0] + 0x330, d, sizeof(d))) {
+            for (int k = 0; k < 8; k++) {
+                const uint8_t *q = d + k * 16;
+                snprintf(b, sizeof(b), "[相机转储] +%#x: %016llx %016llx | %.2f %.2f %.2f %.2f\n",
+                         0x330 + k * 16, (unsigned long long)yle64(q), (unsigned long long)yle64(q + 8),
+                         yhf(q), yhf(q + 4), yhf(q + 8), yhf(q + 12));
+                log_write(b);
+            }
+        }
     }
 
     // ---- 类名直方图 ----
@@ -783,16 +837,16 @@ int yh_probe_target(const char *name) {
     // ---- 相机 POV ----
     if (local && pcm) {
         float loc[3], rot[3], fov = 0;
-        uint64_t pov = pcm + 0x340 + 0x10;
+        uint64_t pov = pcm + g_pov_off;
         if (yh_pov_ok(pov, loc, rot, &fov)) {
-            snprintf(b, sizeof(b), "[相机] POV=%#llx loc=(%.1f, %.1f, %.1f) rot=(%.2f, %.2f, %.2f) fov=%.1f\n",
-                     (unsigned long long)pov, loc[0], loc[1], loc[2], rot[0], rot[1], rot[2], fov);
+            snprintf(b, sizeof(b), "[相机] POV=%#llx(+%#x) loc=(%.1f, %.1f, %.1f) rot=(%.2f, %.2f, %.2f) fov=%.1f\n",
+                     (unsigned long long)pov, g_pov_off, loc[0], loc[1], loc[2], rot[0], rot[1], rot[2], fov);
             log_write(b);
         } else {
             log_write("[相机] POV 值不合规（偏移变了）\n");
         }
         uint8_t dump[0x60];
-        if (cg_read(pcm + 0x340, dump, sizeof(dump))) {
+        if (cg_read(pcm + (g_pov_off - 0x10), dump, sizeof(dump))) {
             snprintf(b, sizeof(b), "[相机] Cache+0x00: %016llx %016llx %016llx %016llx\n",
                      (unsigned long long)yle64(dump), (unsigned long long)yle64(dump + 8),
                      (unsigned long long)yle64(dump + 16), (unsigned long long)yle64(dump + 24));
