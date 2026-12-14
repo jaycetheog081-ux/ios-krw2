@@ -216,29 +216,56 @@ int xpf_offsets_init(void) {
 #pragma mark - 目标进程探测
 
 int yh_probe_target(const char *name) {
-    char b[200];
-    log_write("[probe] dump rw socket\n");
+    char b[220];
 
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
-    snprintf(b, sizeof(b), "[probe] rwSocketPcb=%#llx +inp_socket=%#x -> socket=%#llx\n",
-             rwSocketPcb, off_inpcb_inp_socket, soc);
+    snprintf(b, sizeof(b), "[probe] socket=%#llx\n", soc);
     log_write(b);
-    if (!soc) { log_write("[probe] socket null\n"); return -1; }
+    if (!soc) return -1;
 
-    for (uint32_t o = 0; o < 0x80; o += 8) {
-        uint64_t v = ds_kread64(soc + o);
-        if (!v) continue;
-        snprintf(b, sizeof(b), "[probe] socket+%#04x = %#llx\n", o, v);
-        log_write(b);
+    uint64_t th = ds_kread64(soc + off_socket_so_background_thread);
+    snprintf(b, sizeof(b), "[probe] thread(+%#x)=%#llx\n", off_socket_so_background_thread, th);
+    log_write(b);
+    if (!th) return -2;
+
+    uint64_t tro = ds_kread64(th + off_thread_t_tro);
+    snprintf(b, sizeof(b), "[probe] thread->t_tro(+%#x)=%#llx\n", off_thread_t_tro, tro);
+    log_write(b);
+    if (!tro) return -3;
+
+    uint64_t proc = ds_kread64(tro + off_thread_ro_tro_proc);
+    uint64_t task = ds_kread64(tro + off_thread_ro_tro_task);
+    snprintf(b, sizeof(b), "[probe] tro->proc(+%#x)=%#llx  tro->task(+%#x)=%#llx\n",
+             off_thread_ro_tro_proc, proc, off_thread_ro_tro_task, task);
+    log_write(b);
+    if (!proc) return -4;
+
+    char nm[32] = {0};
+    ds_kreadbuf(proc + off_proc_p_name, nm, 32);
+    uint32_t pid = ds_kread32(proc + off_proc_p_pid);
+    snprintf(b, sizeof(b), "[probe] self proc=%#llx pid=%u name=%s\n", proc, pid, nm);
+    log_write(b);
+
+    uint64_t p = proc;
+    int n = 0;
+    while (p && n < 600) {
+        char cn[32] = {0};
+        ds_kreadbuf(p + off_proc_p_name, cn, 32);
+        if (cn[0]) {
+            snprintf(b, sizeof(b), "[probe] %d proc=%#llx name=%s\n", n, p, cn);
+            log_write(b);
+            if (strcmp(cn, name) == 0) {
+                uint64_t t2 = proc_task(p);
+                snprintf(b, sizeof(b), "[probe] FOUND %s proc=%#llx task=%#llx\n", name, p, t2);
+                log_write(b);
+                return 0;
+            }
+        }
+        p = ds_kread64(p + off_proc_p_list_le_next);
+        n++;
     }
-
-    uint64_t bt = ds_kread64(soc + off_socket_so_background_thread);
-    snprintf(b, sizeof(b), "[probe] so_background_thread(+%#x) = %#llx\n", off_socket_so_background_thread, bt);
-    log_write(b);
-
-    snprintf(b, sizeof(b), "[probe] target=%s probe done\n", name);
-    log_write(b);
-    return 0;
+    log_write("[probe] not found\n");
+    return -5;
 }
 
 #pragma mark - ds_* 包装
