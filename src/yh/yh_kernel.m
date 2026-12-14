@@ -218,23 +218,17 @@ int xpf_offsets_init(void) {
 int yh_probe_target(const char *name) {
     char b[200];
 
-    if (!g_xpf_started) {
-        log_write("[probe] xpf not started, force parse kernelcache\n");
-        g_force_parse = 1;
-        NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-        NSString *kc = [doc stringByAppendingPathComponent:@"kernelcache"];
-        int rc = dlkerncache(kc.fileSystemRepresentation);
-        snprintf(b, sizeof(b), "[probe] dlkerncache rc=%d err=%s\n", rc, lastkernerror());
-        log_write(b);
-        if (rc != 0) return -1;
-    }
-
-    uint64_t allproc = xpf_item_resolve("kernelSymbol.allproc");
-    snprintf(b, sizeof(b), "[probe] allproc=%#llx\n", allproc);
+    // 内置表（YH 二进制里 23.6.0 / iPhone14Pro 记录）
+    uint64_t kernproc_sym = ds_kread64(g_kbase + 0x3325040);
+    uint64_t allproc_sym  = ds_kread64(g_kbase + 0x3325640);
+    snprintf(b, sizeof(b), "[probe] kernproc@%#llx -> %#llx\n", (uint64_t)0x3325040, kernproc_sym);
     log_write(b);
-    if (!allproc) return -2;
+    snprintf(b, sizeof(b), "[probe] allproc@%#llx -> %#llx\n", (uint64_t)0x3325640, allproc_sym);
+    log_write(b);
 
-    uint64_t p = ds_kread64(allproc);
+    uint64_t p = allproc_sym;
+    if (!p) { log_write("[probe] allproc null\n"); return -2; }
+
     int n = 0;
     while (p && n < 400) {
         char nm[32] = {0};
@@ -252,7 +246,7 @@ int yh_probe_target(const char *name) {
         p = ds_kread64(p + off_proc_p_list_le_next);
         n++;
     }
-    log_write("[probe] not found in allproc\n");
+    log_write("[probe] not found\n");
     return -3;
 }
 

@@ -10,8 +10,20 @@
 #import <Foundation/Foundation.h>
 #import <zlib.h>
 #import <string.h>
+#import <stdarg.h>
 
 #import "yh_kernel.h"
+
+extern void log_write(const char *msg);
+static void netlog(const char *fmt, ...) {
+    char b[400];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    size_t n = strlen(b);
+    if (n < sizeof(b) - 1) { b[n] = 10; b[n+1] = 0; }
+    log_write(b);
+}
 
 static NSData *http(NSString *url, NSString *range) {
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
@@ -21,6 +33,8 @@ static NSData *http(NSString *url, NSString *range) {
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     NSURLSessionDataTask *t = [[NSURLSession sharedSession] dataTaskWithRequest:req
         completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSInteger code = [r isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)r).statusCode : -1;
+            netlog("[http] %ld len=%lu err=%s", (long)code, (unsigned long)d.length, e ? e.localizedDescription.UTF8String : "-");
             if (!e && d.length) out = d;
             dispatch_semaphore_signal(sem);
         }];
@@ -32,14 +46,24 @@ static NSData *http(NSString *url, NSString *range) {
 static NSString *firmware_url(NSString *device, NSString *build) {
     if (!device.length || !build.length) return nil;
     NSString *api = [NSString stringWithFormat:@"https://api.appledb.dev/ios/%@;%@.json", device, build];
+    netlog("[fw] GET %s", api.UTF8String);
     NSData *d = http(api, nil);
-    if (!d) return nil;
+    if (!d) { setkernerror("firmware api no data"); return nil; }
 
     NSDictionary *j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-    if (![j isKindOfClass:[NSDictionary class]]) return nil;
+    if (![j isKindOfClass:[NSDictionary class]]) {
+        netlog("[fw] json parse failed, head=%s", [[[NSString alloc] initWithData:[d subdataWithRange:NSMakeRange(0, MIN(d.length, 160))] encoding:NSUTF8StringEncoding] UTF8String]);
+        setkernerror("firmware json invalid");
+        return nil;
+    }
 
     NSArray *sources = j[@"sources"];
-    if (![sources isKindOfClass:[NSArray class]]) return nil;
+    if (![sources isKindOfClass:[NSArray class]]) {
+        netlog("[fw] no sources, keys=%s", [[[j allKeys] componentsJoinedByString:@","] UTF8String]);
+        setkernerror("firmware json has no sources");
+        return nil;
+    }
+    netlog("[fw] sources=%lu", (unsigned long)sources.count);
 
     for (NSDictionary *src in sources) {
         if (![src isKindOfClass:[NSDictionary class]]) continue;
