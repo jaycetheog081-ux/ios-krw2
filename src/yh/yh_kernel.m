@@ -223,6 +223,9 @@ int xpf_offsets_init(void) {
 // 只读固定偏移和已知结构，读的次数是几十次量级；
 // 不做全段扫描——连续上千次 vm_create_shmem_with_object 会把这个 App 顶掉。
 
+static uint8_t g_scanpg[0x4000];
+static uint64_t g_data_lo = 0, g_data_hi = 0, g_bss_lo = 0, g_bss_hi = 0;
+
 #define YHPAGE      0x4000ULL
 #define YH_HEAP_HI  0x800000000ULL
 
@@ -511,7 +514,11 @@ int yh_probe_target(const char *name) {
             if (strcmp(segs[i].name, "__TEXT") == 0) {
                 g_img_lo = s;
                 g_img_hi = s + segs[i].vmsize;
-                break;
+            } else if (strcmp(segs[i].name, "__DATA") == 0) {
+                g_data_lo = s;
+                g_data_hi = s + segs[i].vmsize;
+                g_bss_lo = s + segs[i].filesize;
+                g_bss_hi = s + segs[i].vmsize;
             }
         }
         snprintf(b, sizeof(b), "[段] %d 段 __TEXT=%#llx-%#llx\n",
@@ -599,6 +606,72 @@ int yh_probe_target(const char *name) {
                          (unsigned long long)candOff[i], (unsigned long long)chunks);
                 log_write(b);
             }
+        }
+
+        // ---- 候选表没中：把 __bss 分 3 段逐页读一遍，只挑“值是 App 堆指针”的槽位 ----
+        // 共享缓存是 0x180000000~0x27fffffff，App 堆在其上，所以下限取 0x280000000
+        if (!world && !objArr) {
+            const uint64_t heapLo = 0x280000000ULL, heapHi = 0x500000000ULL;
+            uint64_t bssLo2 = g_bss_lo, bssHi2 = g_bss_hi;
+            if (bssHi2 <= bssLo2) { bssLo2 = g_data_lo; bssHi2 = g_data_hi; }
+            snprintf(b, sizeof(b), "[扫] bss=%#llx-%#llx（%llu 页）\n",
+                     (unsigned long long)bssLo2, (unsigned long long)bssHi2,
+                     (unsigned long long)((bssHi2 - bssLo2) / YHPAGE));
+            log_write(b);
+
+            g_RC_verbose = false;
+            uint64_t totalPages = (bssHi2 - bssLo2) / YHPAGE;
+            uint64_t per = (totalPages + 2) / 3;
+            int hits = 0, logged = 0, validated = 0;
+            const int kMaxValidate = 400;   // 读取预算上限，超了只记地址不再验
+            for (int seg = 0; seg < 3 && !world && !objArr; seg++) {
+                uint64_t from = bssLo2 + seg * per * YHPAGE;
+                uint64_t to = from + per * YHPAGE;
+                if (to > bssHi2) to = bssHi2;
+                if (from >= to) break;
+                int segHits = 0;
+                for (uint64_t pa = from; pa < to; pa += YHPAGE) {
+                    if (!cg_read(pa, g_scanpg, YHPAGE)) continue;
+                    for (uint32_t o = 0; o + 8 <= YHPAGE; o += 8) {
+                        uint64_t v = yle64(g_scanpg + o);
+                        if (v < heapLo || v >= heapHi || (v & 7)) continue;
+                        hits++; segHits++;
+                        if (logged < 200) {
+                            logged++;
+                            snprintf(b, sizeof(b), "[堆槽] %#llx -> %#llx\n",
+                                     (unsigned long long)(pa + o), (unsigned long long)v);
+                            log_write(b);
+                        }
+                        if (validated >= kMaxValidate) continue;
+                        validated++;
+                        uint64_t lvl = 0;
+                        if (yh_world_check(v, &lvl)) {
+                            world = v; level = lvl;
+                            snprintf(b, sizeof(b), "[命中] 槽 %#llx -> World %#llx level=%#llx\n",
+                                     (unsigned long long)(pa + o), (unsigned long long)v,
+                                     (unsigned long long)lvl);
+                            log_write(b);
+                            break;
+                        }
+                        uint64_t ch = 0;
+                        if (!objArr && yh_objarray_check(v, &ch)) {
+                            objArr = v;
+                            snprintf(b, sizeof(b), "[命中] 槽 %#llx -> UObjectArray %#llx\n",
+                                     (unsigned long long)(pa + o), (unsigned long long)v);
+                            log_write(b);
+                            break;
+                        }
+                    }
+                    if (world || objArr) break;
+                }
+                snprintf(b, sizeof(b), "[扫] 段%d 完成：%#llx-%#llx 命中=%d（累计 %d）\n",
+                         seg + 1, (unsigned long long)from, (unsigned long long)to, segHits, hits);
+                log_write(b);
+            }
+            g_RC_verbose = true;
+            snprintf(b, sizeof(b), "[扫] 结束：堆槽 %d 个（验了 %d 个）world=%d objArr=%d\n",
+                     hits, validated, world ? 1 : 0, objArr ? 1 : 0);
+            log_write(b);
         }
 
         // 拿到对象数组就直接在里面找 World（元素 0x18，对象指针在 +0）
