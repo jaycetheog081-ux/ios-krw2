@@ -212,6 +212,33 @@ int xpf_offsets_init(void) {
     return 0;
 }
 
+#pragma mark - 目标进程探测
+
+int yh_probe_target(const char *name) {
+    char b[160];
+    uint64_t proc = proc_find_by_name(name);
+    snprintf(b, sizeof(b), "[probe] proc_find(%s) = %#llx\n", name, proc);
+    log_write(b);
+    if (!proc) return -1;
+
+    uint64_t task = proc_task(proc);
+    snprintf(b, sizeof(b), "[probe] proc_task = %#llx\n", task);
+    log_write(b);
+    if (!task) return -2;
+
+    uint64_t map = ds_kread64(task + off_task_map);
+    snprintf(b, sizeof(b), "[probe] task->map = %#llx (off=%#x)\n", map, off_task_map);
+    log_write(b);
+    if (!map) return -3;
+
+    for (uint32_t o = 0x30; o <= 0x60; o += 8) {
+        uint64_t v = ds_kread64(map + o);
+        snprintf(b, sizeof(b), "[probe] map+%#x = %#llx\n", o, v);
+        log_write(b);
+    }
+    return 0;
+}
+
 #pragma mark - ds_* 包装
 
 void yh_on_kernel_ready(uint64_t base, uint64_t slide) {

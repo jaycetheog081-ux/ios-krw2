@@ -45,6 +45,8 @@ typedef void (*ds_progress_cb)(const char *msg);
 void     ds_set_progress_callback(ds_progress_cb cb);
 void     ds_set_log_callback(ds_progress_cb cb);
 
+int yh_probe_target(const char *name);
+
 // ---------- kernelcache ----------
 
 /// 下载并抽出 kernelcache。成功返回路径。

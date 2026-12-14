@@ -94,7 +94,16 @@ static void out_line(const char *s) {
 }
 
 - (void)startFeature {
-    out_line("feature stub, not wired yet");
+    if (!ds_is_ready()) {
+        out_line("kernel not ready, run init first");
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int rc = yh_probe_target("codev");
+        char b[96];
+        snprintf(b, sizeof(b), "probe rc=%d", rc);
+        out_line(b);
+    });
 }
 
 - (void)run {
