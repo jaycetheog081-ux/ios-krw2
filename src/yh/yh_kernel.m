@@ -219,10 +219,14 @@ int yh_probe_target(const char *name) {
     char b[220];
 
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
+    snprintf(b, sizeof(b), "[探测] rwSocketPcb=%#llx +%#x -> socket=%#llx\n", rwSocketPcb, off_inpcb_inp_socket, soc);
+    log_write(b);
     uint64_t th  = ds_kread64(soc + off_socket_so_background_thread);
+    snprintf(b, sizeof(b), "[探测] socket+%#x -> thread=%#llx\n", off_socket_so_background_thread, th);
+    log_write(b);
     uint64_t tro = ds_kread64(th + off_thread_t_tro);
     uint64_t self = ds_kread64(tro + off_thread_ro_tro_proc);
-    snprintf(b, sizeof(b), "[探测] 本进程 proc=%#llx\n", self);
+    snprintf(b, sizeof(b), "[探测] thread+%#x -> tro=%#llx, tro+%#x -> proc=%#llx\n", off_thread_t_tro, tro, off_thread_ro_tro_proc, self);
     log_write(b);
 
     if (!self) { log_write("[探测] 自身进程链断开\n"); return -1; }
