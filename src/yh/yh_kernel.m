@@ -270,6 +270,27 @@ int yh_probe_target(const char *name) {
         }
         log_write(b);
     }
+
+    // World -> PersistentLevel -> Actors
+    uint64_t world = 0;
+    if (cg_read(base + (0x113e92db8ULL - 0x100000000ULL), &world, 8) && world) {
+        uint64_t level = 0;
+        if (cg_read(world + 0x30, &level, 8) && level) {
+            snprintf(b, sizeof(b), "[世界] World=%#llx PersistentLevel=%#llx\n",
+                     (unsigned long long)world, (unsigned long long)level);
+            log_write(b);
+            for (uint32_t o = 0x80; o < 0xC0; o += 8) {
+                uint64_t tptr = 0; uint32_t cnt = 0;
+                if (!cg_read(level + o, &tptr, 8)) continue;
+                if (!cg_read(level + o + 8, &cnt, 4)) continue;
+                if (tptr > 0x100000000ULL && tptr < 0x400000000ULL && cnt > 0 && cnt < 20000) {
+                    snprintf(b, sizeof(b), "[世界] level+%#x = TArray ptr=%#llx count=%u\n",
+                             o, (unsigned long long)tptr, cnt);
+                    log_write(b);
+                }
+            }
+        }
+    }
     return 0;
 }
 
