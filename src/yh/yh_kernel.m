@@ -217,37 +217,28 @@ int xpf_offsets_init(void) {
 
 int yh_probe_target(const char *name) {
     char b[200];
+    log_write("[probe] dump rw socket\n");
 
-    // 内置表（YH 二进制里 23.6.0 / iPhone14Pro 记录）
-    uint64_t kernproc_sym = ds_kread64(g_kbase + 0x3325040);
-    uint64_t allproc_sym  = ds_kread64(g_kbase + 0x3325640);
-    snprintf(b, sizeof(b), "[probe] kernproc@%#llx -> %#llx\n", (uint64_t)0x3325040, kernproc_sym);
+    uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
+    snprintf(b, sizeof(b), "[probe] rwSocketPcb=%#llx +inp_socket=%#x -> socket=%#llx\n",
+             rwSocketPcb, off_inpcb_inp_socket, soc);
     log_write(b);
-    snprintf(b, sizeof(b), "[probe] allproc@%#llx -> %#llx\n", (uint64_t)0x3325640, allproc_sym);
-    log_write(b);
+    if (!soc) { log_write("[probe] socket null\n"); return -1; }
 
-    uint64_t p = allproc_sym;
-    if (!p) { log_write("[probe] allproc null\n"); return -2; }
-
-    int n = 0;
-    while (p && n < 400) {
-        char nm[32] = {0};
-        ds_kreadbuf(p + off_proc_p_name, nm, 32);
-        if (nm[0]) {
-            snprintf(b, sizeof(b), "[probe] %d proc=%#llx name=%s\n", n, p, nm);
-            log_write(b);
-            if (strcmp(nm, name) == 0) {
-                uint64_t task = proc_task(p);
-                snprintf(b, sizeof(b), "[probe] FOUND %s proc=%#llx task=%#llx\n", name, p, task);
-                log_write(b);
-                return 0;
-            }
-        }
-        p = ds_kread64(p + off_proc_p_list_le_next);
-        n++;
+    for (uint32_t o = 0; o < 0x80; o += 8) {
+        uint64_t v = ds_kread64(soc + o);
+        if (!v) continue;
+        snprintf(b, sizeof(b), "[probe] socket+%#04x = %#llx\n", o, v);
+        log_write(b);
     }
-    log_write("[probe] not found\n");
-    return -3;
+
+    uint64_t bt = ds_kread64(soc + off_socket_so_background_thread);
+    snprintf(b, sizeof(b), "[probe] so_background_thread(+%#x) = %#llx\n", off_socket_so_background_thread, bt);
+    log_write(b);
+
+    snprintf(b, sizeof(b), "[probe] target=%s probe done\n", name);
+    log_write(b);
+    return 0;
 }
 
 #pragma mark - ds_* 包装
@@ -277,18 +268,23 @@ uint64_t ds_get_kernel_slide(void) { return g_kslide; }
 uint64_t ds_get_rw_socket_pcb(void) { return rwSocketPcb; }
 
 uint64_t ds_kread64(uint64_t addr) {
+    if (addr < 0xfffffe0000000000ULL) return 0;
     uint64_t v = 0;
     kreadbuf(addr, &v, 8);
     return v;
 }
 
 uint32_t ds_kread32(uint64_t addr) {
+    if (addr < 0xfffffe0000000000ULL) return 0;
     uint32_t v = 0;
     kreadbuf(addr, &v, 4);
     return v;
 }
 
-void ds_kreadbuf(uint64_t addr, void *buf, uint64_t len) { kreadbuf(addr, buf, len); }
+void ds_kreadbuf(uint64_t addr, void *buf, uint64_t len) {
+    if (addr < 0xfffffe0000000000ULL) { memset(buf, 0, len); return; }
+    kreadbuf(addr, buf, len);
+}
 void ds_kread(uint64_t addr, void *buf, uint64_t len) { kreadbuf(addr, buf, len); }
 
 uint64_t ds_kreadptr(uint64_t addr) { return kread_ptr(addr); }
