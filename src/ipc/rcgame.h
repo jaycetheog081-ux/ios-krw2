@@ -27,4 +27,8 @@ void     cg_list_processes(const char *filter);
 // 断开并清页缓存
 void     cg_close(void);
 
+// 读统计（对齐 YH 的 _mem_read 计数，排查用）
+void     rc_read_stats(uint64_t *pages, uint64_t *fails);
+void     rc_read_stats_reset(void);
+
 #endif /* rcgame_h */

@@ -669,6 +669,12 @@ int yh_probe_target(const char *name) {
     }
 
     free(actors);
+
+    uint64_t rdPages = 0, rdFails = 0;
+    rc_read_stats(&rdPages, &rdFails);
+    snprintf(b, sizeof(b), "[读统计] 页=%llu 失败=%llu\n",
+             (unsigned long long)rdPages, (unsigned long long)rdFails);
+    log_write(b);
     return 0;
 }
 

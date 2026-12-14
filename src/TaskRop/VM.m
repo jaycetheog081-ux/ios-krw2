@@ -69,7 +69,8 @@ void vm_map_iterate_entries(uint64_t vm_map_ptr, void (^itBlock)(uint64_t start,
     }
 }
 
-uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
+// 旧的线性遍历：保留作树遍历失败时的兜底
+static uint64_t vm_map_find_entry_linear(uint64_t vm_map_ptr, uint64_t address)
 {
     __block uint64_t found_entry = 0;
     vm_map_iterate_entries(vm_map_ptr, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
@@ -79,6 +80,33 @@ uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
         }
     });
     return found_entry;
+}
+
+// 照 YH 的 _vm_map_find_entry（0x10010a1d0）：
+//   root = kreadptr(vm_map + 0x38)；节点里 left = [node+0]、right = [node+8]
+//   entry 相对 node 偏移 -0x20，start/end 在 node-0x10 / node-0x8
+//   走到 start <= addr < end 就返回 entry
+uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
+{
+    if (!vm_map_ptr || !address) return 0;
+    if (!is_kaddr_valid(vm_map_ptr)) return vm_map_find_entry_linear(vm_map_ptr, address);
+
+    uint64_t node = kread_ptr(vm_map_ptr + 0x38);
+    int guard = 0;
+    while (node && guard++ < 0xD3F) {
+        if (!is_kaddr_valid(node)) break;
+        uint64_t range[2] = {0, 0};
+        kreadbuf(node - 0x10, range, sizeof(range));
+        if (address < range[0]) {
+            node = kread_ptr(node);
+        } else if (address >= range[1]) {
+            node = kread_ptr(node + 8);
+        } else {
+            return node - 0x20;
+        }
+    }
+    // 树里有空洞或布局不对时，退回线性遍历，行为不变
+    return vm_map_find_entry_linear(vm_map_ptr, address);
 }
 
 bool VM_PACKING_IS_BASE_RELATIVE(struct VmPackingParams *p)

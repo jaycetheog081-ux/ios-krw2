@@ -43,7 +43,8 @@ extern bool gIsPACSupported;
 #define __DARWIN_ARM_THREAD_STATE64_FLAGS_KERNEL_SIGNED_LR 0x8
 
 // from pe_main.js
-#define SHMEM_CACHE_SIZE                512
+// YH 的页缓存是 1024 项、LRU 淘汰（_get_local_page 里 0x400 上限、stride 0x28）
+#define SHMEM_CACHE_SIZE                1024
 #define FAKE_PC_TROJAN_CREATOR          0x101
 #define FAKE_LR_TROJAN_CREATOR          0x201
 #define FAKE_PC_TROJAN                  0x301
@@ -83,6 +84,16 @@ bool g_RC_verbose = true;
 // 页缓存是有限资源：满了要真回收（解映射 + 释放端口），不能就地 memset
 static uint64_t g_RC_shmemUse[SHMEM_CACHE_SIZE];
 static uint64_t g_RC_shmemTick = 0;
+
+// 读统计（YH 的 _mem_read 也会记这两个计数，排查用）
+static uint64_t g_RC_readPages = 0;
+static uint64_t g_RC_readFails = 0;
+
+void rc_read_stats(uint64_t *pages, uint64_t *fails) {
+    if (pages) *pages = g_RC_readPages;
+    if (fails) *fails = g_RC_readFails;
+}
+void rc_read_stats_reset(void) { g_RC_readPages = 0; g_RC_readFails = 0; }
 
 static void shmem_release_slot(int i) {
     if (!g_RC_shmemCache[i].used) return;
@@ -457,6 +468,7 @@ bool remote_read(uint64_t src, void *dst, uint64_t size)
     uint64_t dstAddr = (uint64_t)(uintptr_t)dst;
     uint64_t until = src + size;
 
+    // 对齐 YH 的 _mem_read：按页钳长度，取页失败就把剩下的填 0 并返回，不半途留脏数据
     while (src < until) {
         uint64_t remaining = until - src;
         uint64_t offs      = src & PAGE_MASK;
@@ -466,10 +478,13 @@ bool remote_read(uint64_t src, void *dst, uint64_t size)
 
         struct VMShmem *page = get_shmem_for_page(pageAddr);
         if (!page) {
+            g_RC_readFails++;
+            memset((void *)(uintptr_t)dstAddr, 0, (size_t)(until - src));
             if (g_RC_verbose)
                 printf("[%s:%d] remote_read failed: unable to find remote page\n", __FUNCTION__, __LINE__);
             return false;
         }
+        g_RC_readPages++;
         memcpy((void *)(uintptr_t)dstAddr, (void *)(uintptr_t)(page->localAddress + offs), (size_t)copyCount);
         src     += copyCount;
         dstAddr += copyCount;
