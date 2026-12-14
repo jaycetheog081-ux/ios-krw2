@@ -95,13 +95,13 @@ static void out_line(const char *s) {
 
 - (void)startFeature {
     if (!ds_is_ready()) {
-        out_line("kernel not ready, run init first");
+        out_line("内核还没初始化，先点上面的按钮");
         return;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int rc = yh_probe_target("codev");
         char b[96];
-        snprintf(b, sizeof(b), "probe rc=%d", rc);
+        snprintf(b, sizeof(b), "探测结束，返回码 %d", rc);
         out_line(b);
     });
 }
@@ -109,7 +109,7 @@ static void out_line(const char *s) {
 - (void)run {
     if (self.running) return;
     self.running = YES;
-    out_line("Kernelcache start download / parse...");
+    out_line("开始加载内核缓存…");
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
@@ -123,10 +123,10 @@ static void out_line(const char *s) {
             self.running = NO;
             return;
         }
-        out_line("Kernelcache parsed ok");
+        out_line("内核缓存就绪");
         xpf_offsets_init();
 
-        out_line("Start KRW init");
+        out_line("开始初始化内核读写…");
         int r2 = ds_run();
         if (r2 != 0) {
             snprintf(buf, sizeof(buf), "KRW failed rc=%d", r2);

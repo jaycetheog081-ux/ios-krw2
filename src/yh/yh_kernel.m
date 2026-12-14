@@ -219,67 +219,44 @@ int yh_probe_target(const char *name) {
     char b[220];
 
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
-    snprintf(b, sizeof(b), "[probe] socket=%#llx\n", soc);
-    log_write(b);
-    if (!soc) return -1;
-
-    uint64_t th = ds_kread64(soc + off_socket_so_background_thread);
-    snprintf(b, sizeof(b), "[probe] thread(+%#x)=%#llx\n", off_socket_so_background_thread, th);
-    log_write(b);
-    if (!th) return -2;
-
+    uint64_t th  = ds_kread64(soc + off_socket_so_background_thread);
     uint64_t tro = ds_kread64(th + off_thread_t_tro);
-    snprintf(b, sizeof(b), "[probe] thread->t_tro(+%#x)=%#llx\n", off_thread_t_tro, tro);
-    log_write(b);
-    if (!tro) return -3;
-
-    uint64_t proc = ds_kread64(tro + off_thread_ro_tro_proc);
-    uint64_t task = ds_kread64(tro + off_thread_ro_tro_task);
-    snprintf(b, sizeof(b), "[probe] tro->proc(+%#x)=%#llx  tro->task(+%#x)=%#llx\n",
-             off_thread_ro_tro_proc, proc, off_thread_ro_tro_task, task);
-    log_write(b);
-    if (!proc) return -4;
-
-    char nm[32] = {0};
-    ds_kreadbuf(proc + off_proc_p_name, nm, 32);
-    uint32_t pid = ds_kread32(proc + off_proc_p_pid);
-    snprintf(b, sizeof(b), "[probe] self proc=%#llx pid=%u name=%s\n", proc, pid, nm);
+    uint64_t self = ds_kread64(tro + off_thread_ro_tro_proc);
+    snprintf(b, sizeof(b), "[探测] 本进程 proc=%#llx\n", self);
     log_write(b);
 
-    uint64_t p = proc;
+    if (!self) { log_write("[探测] 自身进程链断开\n"); return -1; }
+
+    uint64_t p = self;
+    uint64_t target = 0;
     int n = 0;
-    while (p && n < 600) {
+    while (p && n < 800) {
         char cn[32] = {0};
         ds_kreadbuf(p + off_proc_p_name, cn, 32);
-        if (cn[0]) {
-            snprintf(b, sizeof(b), "[probe] %d proc=%#llx name=%s\n", n, p, cn);
-            log_write(b);
-            if (strcasecmp(cn, name) == 0) {
-                uint64_t t2 = proc_task(p);
-                snprintf(b, sizeof(b), "[probe] FOUND %s proc=%#llx task=%#llx\n", name, p, t2);
-                log_write(b);
-
-                uint32_t cand[2] = { 0x30, 0x38 };
-                for (int ci = 0; ci < 2; ci++) {
-                    uint64_t m = ds_kread64(t2 + cand[ci]);
-                    snprintf(b, sizeof(b), "[probe] mapCand task+%#x = %#llx\n", cand[ci], m);
-                    log_write(b);
-                    if (!m) continue;
-                    for (uint32_t o = 0; o < 0x50; o += 8) {
-                        uint64_t v = ds_kread64(m + o);
-                        if (!v) continue;
-                        snprintf(b, sizeof(b), "[probe]   cand%#x+%#04x = %#llx\n", cand[ci], o, v);
-                        log_write(b);
-                    }
-                }
-                return 0;
-            }
-        }
+        if (cn[0] && strcasecmp(cn, name) == 0) { target = p; break; }
         p = ds_kread64(p + off_proc_p_list_le_next);
         n++;
     }
-    log_write("[probe] not found\n");
-    return -5;
+    snprintf(b, sizeof(b), "[探测] 扫描 %d 个进程，目标=%#llx\n", n, target);
+    log_write(b);
+    if (!target) { log_write("[探测] 没找到目标进程，先把它开起来\n"); return -2; }
+
+    uint64_t task = proc_task(target);
+    snprintf(b, sizeof(b), "[探测] CodeV task=%#llx\n", task);
+    log_write(b);
+
+    uint64_t map = task_get_vm_map(task);
+    snprintf(b, sizeof(b), "[探测] vm_map=%#llx（去 PAC 后）\n", map);
+    log_write(b);
+    if (!map) { log_write("[探测] vm_map 为空\n"); return -3; }
+
+    for (uint32_t o = 0; o < 0x60; o += 8) {
+        uint64_t v = ds_kread64(map + o);
+        if (!v) continue;
+        snprintf(b, sizeof(b), "[探测] vm_map+%#04x = %#llx\n", o, v);
+        log_write(b);
+    }
+    return 0;
 }
 
 #pragma mark - ds_* 包装
