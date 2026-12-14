@@ -44,7 +44,9 @@ static void yh_logf(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    log_write(buf);
+    char line[1100];
+    snprintf(line, sizeof(line), "%s\n", buf);
+    log_write(line);
     if (g_log) g_log(buf);
 }
 
@@ -214,16 +216,16 @@ int xpf_offsets_init(void) {
 #pragma mark - ds_* 包装
 
 int ds_run(void) {
-    log_write("[ds] enter kexploit");
+    log_write("[ds] enter kexploit\n");
     int rc = kexploit_opa334();
     char b[160];
-    snprintf(b, sizeof(b), "[ds] kexploit rc=%d base=%#llx slide=%#llx", rc, g_kernel_base, g_kernel_slide);
+    snprintf(b, sizeof(b), "[ds] kexploit rc=%d base=%#llx slide=%#llx\n", rc, g_kernel_base, g_kernel_slide);
     log_write(b);
     if (rc == 0) {
         g_ready = 1;
         g_kbase = g_kernel_base;
         g_kslide = g_kernel_slide;
-        log_write("[ds] ready flag set");
+        log_write("[ds] ready flag set\n");
     }
     return rc;
 }

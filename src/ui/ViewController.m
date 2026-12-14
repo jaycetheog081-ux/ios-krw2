@@ -13,7 +13,11 @@
 
 @implementation ViewController
 
-static void out_line(const char *s) { log_write(s); }
+static void out_line(const char *s) {
+    char t[1200];
+    snprintf(t, sizeof(t), "%s\n", s);
+    log_write(t);
+}
 
 - (UIButton *)pillButton:(NSString *)title action:(SEL)sel {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
