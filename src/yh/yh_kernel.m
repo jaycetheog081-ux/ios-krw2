@@ -254,7 +254,7 @@ int yh_probe_target(const char *name) {
         if (cn[0]) {
             snprintf(b, sizeof(b), "[probe] %d proc=%#llx name=%s\n", n, p, cn);
             log_write(b);
-            if (strcmp(cn, name) == 0) {
+            if (strcasecmp(cn, name) == 0) {
                 uint64_t t2 = proc_task(p);
                 snprintf(b, sizeof(b), "[probe] FOUND %s proc=%#llx task=%#llx\n", name, p, t2);
                 log_write(b);
