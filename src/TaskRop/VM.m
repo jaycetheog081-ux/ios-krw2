@@ -261,7 +261,9 @@ struct VMShmem vm_map_remote_page(uint64_t vmMap, uint64_t address)
     // vm_create_shmem_with_object 按整个 vm_object 大小分配本地内存；
     // 落在巨型对象（大堆/共享缓存）里时等于一次几百 MB 的分配，App 会被 Jetsam 杀掉。
     uint64_t osize = kread64(vmObject.address + off_vm_object_vo_un1_vou_size);
-    if (osize == 0 || osize > (64ULL << 20)) {
+    // 分配已经改成单页（见 vm_create_shmem_with_object 注释），
+    // 这里不再按整个 object 大小做上限，否则游戏几百 MB 的 __TEXT 会被挡掉
+    if (osize == 0) {
         return shmem;
     }
 
