@@ -126,7 +126,8 @@ struct VMObject vm_get_object(uint64_t map, uint64_t address)
  
     uint64_t entryAddr = vm_map_find_entry(map, address);
     if (!entryAddr) {
-        printf("[%s:%d] vm_map_find_entry failed\n", __FUNCTION__, __LINE__);
+        if (g_RC_verbose)
+            printf("[%s:%d] vm_map_find_entry failed\n", __FUNCTION__, __LINE__);
         return result;
     }
  
@@ -166,7 +167,8 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
     mach_vm_address_t localAddr = 0;
     kern_return_t ret = mach_vm_allocate(mach_task_self_, &localAddr, roundedSize, VM_FLAGS_ANYWHERE);
     if (ret != KERN_SUCCESS) {
-        printf("[%s:%d] mach_vm_allocate failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
+        if (g_RC_verbose)
+            printf("[%s:%d] mach_vm_allocate failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
         return shmem;
     }
  
@@ -195,10 +197,11 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
     }
     kreadbuf(nextAddr, &entry, sizeof(struct vm_map_entry));
 
-    printf("[%s:%d] entry 0x%llx obj=0x%x submap=%d kernobj=%d prot=0x%x\n",
-           __FUNCTION__, __LINE__, (unsigned long long)nextAddr,
-           entry.vme_object_or_delta, entry.is_sub_map, entry.vme_kernel_object,
-           (unsigned)entry.protection);
+    if (g_RC_verbose)
+        printf("[%s:%d] entry 0x%llx obj=0x%x submap=%d kernobj=%d prot=0x%x\n",
+               __FUNCTION__, __LINE__, (unsigned long long)nextAddr,
+               entry.vme_object_or_delta, entry.is_sub_map, entry.vme_kernel_object,
+               (unsigned)entry.protection);
 
     if (entry.vme_kernel_object || entry.is_sub_map) {
         printf("[%s:%d] Entry cannot be a submap or kernel object\n", __FUNCTION__, __LINE__);
@@ -232,7 +235,8 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
                        (memory_object_offset_t)0,
                        FALSE, curProt, maxProt, VM_INHERIT_NONE);
     if (ret != KERN_SUCCESS) {
-        printf("[%s:%d] mach_vm_map failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
+        if (g_RC_verbose)
+            printf("[%s:%d] mach_vm_map failed: %s\n", __FUNCTION__, __LINE__, mach_error_string(ret));
         mappedAddr = 0;
     }
  

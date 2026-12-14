@@ -8,12 +8,15 @@
 #import <sys/stat.h>
 #import <stdarg.h>
 #import <string.h>
+#import <math.h>
 
 #import "yh_kernel.h"
 #import "../kexploit/kexploit_opa334.h"
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
 #import "../ipc/rcgame.h"
+
+extern bool g_RC_verbose;
 
 // kexploit_opa334.h 把 printf 换成了 log_write，这里直接调 log_write
 extern void log_write(const char *msg);
@@ -214,10 +217,300 @@ int xpf_offsets_init(void) {
     return 0;
 }
 
-#pragma mark - 目标进程探测
+#pragma mark - 目标进程探测（自发现，不再依赖 SDK 绝对地址）
+
+// 1.23 SDK 给的 World=0x113e92db8 / Names=0x10f45c000，在 1.26 的镜像里
+// 已经落在 __TEXT(0x899c000) 之外，读出来是别的映射（字符串 / 0）。
+// 所以这两个不走静态偏移，改成扫 __DATA：
+//   UWorld   : 槽里是堆对象指针，对象 vtable 在 __TEXT，+0x30 的 level 里回指自己
+//   FNamePool: 槽里是堆指针，目标块首是 FNameEntry "None"、"ByteProperty" ...
+// UObjectArray(0x9a7b4c0) / Engine(0x9b171c8) 落在 __DATA 内、读出来是合法堆指针，保留作参考。
+
+#define YHPAGE     0x4000ULL
+#define YH_HEAP_HI 0x800000000ULL
+
+static uint8_t g_scanpg[0x4000];
+
+static uint64_t yle64(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static uint32_t yle32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint16_t yle16(const void *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+
+static uint64_t g_img_lo = 0, g_img_hi = 0;
+
+typedef struct {
+    char     name[17];
+    uint64_t vmaddr, vmsize, fileoff, filesize;
+    uint32_t maxprot, initprot;
+} yh_seg;
+
+static int yh_parse_macho(uint64_t base, yh_seg *segs, int maxseg)
+{
+    uint8_t hdr[32];
+    if (!cg_read(base, hdr, 32)) return -1;
+    if (yle32(hdr) != 0xfeedfacfU) return -1;
+    uint32_t ncmds = yle32(hdr + 16);
+    uint32_t sizeofcmds = yle32(hdr + 20);
+    if (ncmds == 0 || ncmds > 1024 || sizeofcmds < 8 || sizeofcmds > 0x40000) return -1;
+    uint8_t *cmds = malloc(sizeofcmds);
+    if (!cmds) return -1;
+    if (!cg_read(base + 32, cmds, sizeofcmds)) { free(cmds); return -1; }
+    int n = 0;
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < ncmds && off + 8 <= sizeofcmds; i++) {
+        uint32_t cmd = yle32(cmds + off), sz = yle32(cmds + off + 4);
+        if (sz < 8 || off + sz > sizeofcmds) break;
+        if (cmd == 0x19 && n < maxseg && sz >= 72) {
+            yh_seg *s = &segs[n++];
+            memset(s, 0, sizeof(*s));
+            memcpy(s->name, cmds + off + 8, 16);
+            s->name[16] = 0;
+            s->vmaddr   = yle64(cmds + off + 24);
+            s->vmsize   = yle64(cmds + off + 32);
+            s->fileoff  = yle64(cmds + off + 40);
+            s->filesize = yle64(cmds + off + 48);
+            s->maxprot  = yle32(cmds + off + 56);
+            s->initprot = yle32(cmds + off + 60);
+        }
+        off += sz;
+    }
+    free(cmds);
+    return n;
+}
+
+static int yh_is_heap(uint64_t v)
+{
+    return v && !(v & 7) && v > g_img_hi && v < YH_HEAP_HI;
+}
+
+static int yh_in_text(uint64_t v)
+{
+    return v >= g_img_lo && v < g_img_hi;
+}
+
+// 对象头：vtable 指回 __TEXT
+static int yh_obj_ok(uint64_t o)
+{
+    uint64_t vt = 0;
+    if (!yh_is_heap(o)) return 0;
+    if (!cg_read(o, &vt, 8)) return 0;
+    return yh_in_text(vt);
+}
+
+#pragma mark FNamePool
+
+static int      g_pool_ok = 0;
+static uint64_t g_pool_blocks = 0;
+
+// FNameEntry：bit0 = UTF-16，bit1..5 = hash，bit6..15 = 长度
+static int yh_entry_ascii(const uint8_t *p, int *lenOut)
+{
+    uint16_t h = yle16(p);
+    if (h & 1) return 0;
+    int len = h >> 6;
+    if (len < 1 || len > 250) return 0;
+    for (int i = 0; i < len; i++) {
+        unsigned char c = p[2 + i];
+        if (c < 0x20 || c > 0x7e) return 0;
+    }
+    *lenOut = len;
+    return 1;
+}
+
+// 块首必须是 "None"、"ByteProperty"...，这是 FNamePool 的固定开头
+static int yh_pool_head(uint64_t blk, char *preview, size_t plen)
+{
+    uint8_t b[96];
+    int l0 = 0, l1 = 0, l2 = 0;
+    if (!yh_is_heap(blk)) return 0;
+    if (!cg_read(blk, b, sizeof(b))) return 0;
+    if (!yh_entry_ascii(b, &l0) || l0 != 4 || memcmp(b + 2, "None", 4) != 0) return 0;
+    int o1 = (2 + l0 + 1) & ~1;
+    if (!yh_entry_ascii(b + o1, &l1) || l1 < 4 || l1 > 48) return 0;
+    int o2 = o1 + ((2 + l1 + 1) & ~1);
+    if (!yh_entry_ascii(b + o2, &l2) || l2 < 3 || l2 > 48) return 0;
+    if (preview && plen > 4) {
+        snprintf(preview, plen, "%.*s / %.*s / %.*s", l0, (const char *)b + 2,
+                 l1, (const char *)b + o1 + 2, l2, (const char *)b + o2 + 2);
+    }
+    return 1;
+}
+
+static char *yh_name(uint32_t idx, char *out, size_t outlen)
+{
+    uint64_t blk = 0;
+    uint8_t e[256];
+    size_t j = 0;
+    if (!g_pool_ok || !out || outlen < 2) return NULL;
+    if (!cg_read(g_pool_blocks + (uint64_t)(idx >> 16) * 8ULL, &blk, 8) || !blk) return NULL;
+    if (!cg_read(blk + (uint64_t)(idx & 0xffff) * 2ULL, e, sizeof(e))) return NULL;
+    uint16_t h = yle16(e);
+    int len = h >> 6;
+    if (h & 1) {
+        if (len < 1 || len > 100) return NULL;
+        for (int i = 0; i < len && j + 1 < outlen; i++) {
+            char c = (char)e[2 + 2 * i];
+            out[j++] = (c < 0x20 || c > 0x7e) ? '?' : c;
+        }
+    } else {
+        if (len < 1 || len > 200) return NULL;
+        for (int i = 0; i < len && j + 1 < outlen; i++) {
+            char c = (char)e[2 + i];
+            out[j++] = (c < 0x20 || c > 0x7e) ? '?' : c;
+        }
+    }
+    out[j] = 0;
+    return out;
+}
+
+// 对象名（NamePrivate.ComparisonIndex）
+static const char *yh_obj_name(uint64_t o, char *buf, size_t len)
+{
+    uint32_t idx = 0;
+    if (!g_pool_ok || !cg_read(o + 0x18, &idx, 4)) return "?";
+    if (!yh_name(idx, buf, len)) return "?";
+    return buf;
+}
+
+#pragma mark UWorld 打分
+
+// 0 不像；1 对象合法；2 带合法 level；10 level 里回指 world（UWorld 特征）
+static int yh_world_score(uint64_t o, uint64_t *lvlOut, uint64_t *clsOut)
+{
+    uint64_t cls = 0, lvl = 0, cvt = 0;
+    if (!yh_obj_ok(o)) return 0;
+    if (!cg_read(o + 0x10, &cls, 8) || !yh_is_heap(cls)) return 0;
+    if (!cg_read(cls, &cvt, 8) || !yh_in_text(cvt)) return 0;
+    if (clsOut) *clsOut = cls;
+    if (!cg_read(o + 0x30, &lvl, 8) || !yh_obj_ok(lvl)) return 1;
+    if (lvlOut) *lvlOut = lvl;
+    uint8_t lb[0x400];
+    if (!cg_read(lvl, lb, sizeof(lb))) return 1;
+    for (size_t i = 0; i + 8 <= sizeof(lb); i += 8) {
+        if (yle64(lb + i) == o) return 10;
+    }
+    return 2;
+}
+
+typedef struct {
+    uint64_t world, worldSlot, worldCls;
+    int      worldScore;
+    int      worldHits;
+    uint64_t pool, poolSlot;
+    int      poolOk;
+} yh_scanres;
+
+static void yh_scan_slots(uint64_t start, uint64_t end, yh_scanres *r, int *pages, int *fails)
+{
+    uint64_t p = start & ~(YHPAGE - 1);
+    uint64_t stop = end;
+    for (; p < stop; p += YHPAGE) {
+        if (!cg_read(p, g_scanpg, YHPAGE)) { (*fails)++; continue; }
+        (*pages)++;
+        uint64_t lim = YHPAGE;
+        if (p + lim > stop) lim = stop - p;
+        for (uint64_t o = 0; o + 8 <= lim; o += 8) {
+            uint64_t v = yle64(g_scanpg + o);
+            if (!yh_is_heap(v)) continue;
+            if (!r->poolOk && yh_pool_head(v, NULL, 0)) {
+                r->poolOk = 1;
+                r->pool = v;
+                r->poolSlot = p + o;
+            }
+            if (r->worldScore < 10) {
+                int sc = yh_world_score(v, NULL, NULL);
+                if (sc > 0) r->worldHits++;
+                if (sc > r->worldScore) {
+                    r->worldScore = sc;
+                    r->world = v;
+                    r->worldSlot = p + o;
+                }
+            }
+        }
+    }
+}
+
+#pragma mark 世界链
+
+static int yh_find_level(uint64_t world, uint32_t *outOff, uint64_t *outLevel)
+{
+    for (uint32_t o = 0x20; o <= 0x80; o += 8) {
+        uint64_t q = 0;
+        if (!cg_read(world + o, &q, 8) || !yh_obj_ok(q)) continue;
+        uint8_t lb[0x400];
+        if (!cg_read(q, lb, sizeof(lb))) continue;
+        for (size_t i = 0; i + 8 <= sizeof(lb); i += 8) {
+            if (yle64(lb + i) == world) {
+                *outOff = o;
+                *outLevel = q;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int yh_find_actors(uint64_t level, uint32_t *outOff, uint64_t *outPtr, uint32_t *outCnt)
+{
+    uint32_t bestOff = 0, bestCnt = 0;
+    uint64_t bestPtr = 0;
+    int best = -1;
+    for (uint32_t o = 0x20; o < 0x800; o += 8) {
+        uint64_t ptr = 0;
+        uint32_t cnt = 0, cap = 0;
+        if (!cg_read(level + o, &ptr, 8)) continue;
+        if (!cg_read(level + o + 8, &cnt, 4)) continue;
+        if (!cg_read(level + o + 12, &cap, 4)) continue;
+        if (!yh_is_heap(ptr) || cnt == 0 || cnt > 30000 || cap < cnt || cap > 0x40000) continue;
+        uint8_t arr[0x100];
+        if (!cg_read(ptr, arr, sizeof(arr))) continue;
+        int probe = (int)(sizeof(arr) / 8);
+        if ((uint32_t)probe > cnt) probe = (int)cnt;
+        int good = 0;
+        for (int i = 0; i < probe; i++) {
+            uint64_t e = yle64(arr + i * 8);
+            if (e && yh_obj_ok(e)) good++;
+        }
+        if (good >= 3 && good > best) {
+            best = good;
+            bestOff = o;
+            bestPtr = ptr;
+            bestCnt = cnt;
+        }
+    }
+    if (best < 0) return 0;
+    *outOff = bestOff;
+    *outPtr = bestPtr;
+    *outCnt = bestCnt;
+    return 1;
+}
+
+static float yhf(const void *p)
+{
+    float f;
+    memcpy(&f, p, 4);
+    return f;
+}
+
+static int yh_pov_ok(uint64_t pov, float outLoc[3], float outRot[3], float *outFov)
+{
+    uint8_t b[0x40];
+    if (!cg_read(pov, b, sizeof(b))) return 0;
+    float x = yhf(b + 0x0), y = yhf(b + 0x4), z = yhf(b + 0x8);
+    float p = yhf(b + 0x18), ya = yhf(b + 0x1c), r = yhf(b + 0x20);
+    float fov = yhf(b + 0x24);
+    if (!(fov > 5.f && fov < 170.f)) return 0;
+    if (!(fabsf(x) < 1e6f && fabsf(y) < 1e6f && fabsf(z) < 1e6f)) return 0;
+    if (!(fabsf(p) < 400.f && fabsf(ya) < 400.f && fabsf(r) < 400.f)) return 0;
+    outLoc[0] = x; outLoc[1] = y; outLoc[2] = z;
+    outRot[0] = p; outRot[1] = ya; outRot[2] = r;
+    *outFov = fov;
+    return 1;
+}
+
+typedef struct { char name[48]; int cnt; } yh_clsrec;
 
 int yh_probe_target(const char *name) {
-    char b[220];
+    char b[320];
 
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
     if (!soc) soc = ds_kread64(rwSocketPcb + 0x28);
@@ -231,6 +524,7 @@ int yh_probe_target(const char *name) {
              (unsigned long long)tro, (unsigned long long)self);
     log_write(b);
     if (!self) { log_write("[探测] 自身进程链断开\n"); return -1; }
+
     uint64_t p = self;
     uint64_t target = 0;
     int n = 0;
@@ -260,44 +554,232 @@ int yh_probe_target(const char *name) {
         return -4;
     }
 
-    // SDK(1.23.0) 里 UEPointers 是绝对地址，减去 0x100000000 得到相对基址偏移
-    const struct { const char *name; uint64_t sdk; } ptrs[] = {
-        { "World",       0x113e92db8ULL },
-        { "UObjectArray",0x109a7b4c0ULL },
-        { "Engine",      0x109b171c8ULL },
-        { "Names",       0x10f45c000ULL },
-    };
-    for (int i = 0; i < 4; i++) {
-        uint64_t off = ptrs[i].sdk - 0x100000000ULL;
-        uint64_t v = 0;
-        if (cg_read(base + off, &v, 8)) {
-            snprintf(b, sizeof(b), "[指针] %s base+%#llx -> %#llx\n", ptrs[i].name, (unsigned long long)off, (unsigned long long)v);
-        } else {
-            snprintf(b, sizeof(b), "[指针] %s base+%#llx 读失败\n", ptrs[i].name, (unsigned long long)off);
+    // ---- 段表：从目标内存里现读，不靠猜 ----
+    yh_seg segs[32];
+    int nseg = yh_parse_macho(base, segs, 32);
+    uint64_t dataLo = 0, dataHi = 0, bssLo = 0, bssHi = 0;
+    g_img_lo = base;
+    g_img_hi = base;
+    if (nseg > 0) {
+        for (int i = 0; i < nseg; i++) {
+            uint64_t s = base + (segs[i].vmaddr - 0x100000000ULL);
+            uint64_t e = s + segs[i].vmsize;
+            if (strcmp(segs[i].name, "__TEXT") == 0) {
+                g_img_lo = s;
+                g_img_hi = e;
+            } else if (strcmp(segs[i].name, "__DATA") == 0) {
+                dataLo = s;
+                dataHi = e;
+                bssLo = s + segs[i].filesize;
+                bssHi = e;
+            }
         }
+        snprintf(b, sizeof(b), "[段] %d 段 __TEXT=%#llx-%#llx __DATA=%#llx-%#llx bss=%#llx-%#llx\n",
+                 nseg, (unsigned long long)g_img_lo, (unsigned long long)g_img_hi,
+                 (unsigned long long)dataLo, (unsigned long long)dataHi,
+                 (unsigned long long)bssLo, (unsigned long long)bssHi);
         log_write(b);
+    } else {
+        log_write("[段] 段表解析失败，退回保守范围\n");
+        g_img_lo = base;
+        g_img_hi = base + 0x899c000ULL;
+        dataLo = g_img_hi;
+        dataHi = dataLo + 0x17c0000ULL;
+        bssLo = dataLo + 0x1338000ULL;
+        bssHi = dataHi;
     }
 
-    // World -> PersistentLevel -> Actors
-    uint64_t world = 0;
-    if (cg_read(base + (0x113e92db8ULL - 0x100000000ULL), &world, 8) && world) {
-        uint64_t level = 0;
-        if (cg_read(world + 0x30, &level, 8) && level) {
-            snprintf(b, sizeof(b), "[世界] World=%#llx PersistentLevel=%#llx\n",
-                     (unsigned long long)world, (unsigned long long)level);
+    // ---- 1.23 SDK 的静态偏移，只作参考打印 ----
+    {
+        const struct { const char *name; uint64_t sdk; } ptrs[] = {
+            { "World(旧)",        0x113e92db8ULL },
+            { "UObjectArray(旧)", 0x109a7b4c0ULL },
+            { "Engine(旧)",       0x109b171c8ULL },
+            { "Names(旧)",        0x10f45c000ULL },
+        };
+        for (int i = 0; i < 4; i++) {
+            uint64_t off = ptrs[i].sdk - 0x100000000ULL;
+            uint64_t v = 0;
+            if (cg_read(base + off, &v, 8)) {
+                snprintf(b, sizeof(b), "[旧偏移] %s base+%#llx -> %#llx\n",
+                         ptrs[i].name, (unsigned long long)off, (unsigned long long)v);
+            } else {
+                snprintf(b, sizeof(b), "[旧偏移] %s base+%#llx 读失败\n",
+                         ptrs[i].name, (unsigned long long)off);
+            }
             log_write(b);
-            for (uint32_t o = 0x80; o < 0xC0; o += 8) {
-                uint64_t tptr = 0; uint32_t cnt = 0;
-                if (!cg_read(level + o, &tptr, 8)) continue;
-                if (!cg_read(level + o + 8, &cnt, 4)) continue;
-                if (tptr > 0x100000000ULL && tptr < 0x400000000ULL && cnt > 0 && cnt < 20000) {
-                    snprintf(b, sizeof(b), "[世界] level+%#x = TArray ptr=%#llx count=%u\n",
-                             o, (unsigned long long)tptr, cnt);
-                    log_write(b);
+        }
+    }
+
+    // ---- 扫 __DATA：先 bss 尾巴，不够再扫整个 __DATA ----
+    g_pool_ok = 0;
+    g_pool_blocks = 0;
+    yh_scanres r;
+    memset(&r, 0, sizeof(r));
+    int pages = 0, fails = 0;
+
+    g_RC_verbose = false;
+    if (bssHi > bssLo) yh_scan_slots(bssLo, bssHi, &r, &pages, &fails);
+    snprintf(b, sizeof(b), "[扫描] bss %d 页（失败 %d）world=%#llx(%d) pool=%d\n",
+             pages, fails, (unsigned long long)r.world, r.worldScore, r.poolOk);
+    log_write(b);
+
+    if (r.worldScore < 10 || !r.poolOk) {
+        if (dataHi > dataLo) yh_scan_slots(dataLo, dataHi, &r, &pages, &fails);
+        snprintf(b, sizeof(b), "[扫描] 含 __DATA 共 %d 页（失败 %d）world=%#llx(%d) pool=%d\n",
+                 pages, fails, (unsigned long long)r.world, r.worldScore, r.poolOk);
+        log_write(b);
+    }
+    g_RC_verbose = true;
+
+    if (r.poolOk) {
+        char prev[192] = {0};
+        yh_pool_head(r.pool, prev, sizeof(prev));
+        g_pool_ok = 1;
+        g_pool_blocks = r.poolSlot;
+        snprintf(b, sizeof(b), "[名字池] blocks=%#llx 首项=%s\n",
+                 (unsigned long long)r.poolSlot, prev);
+        log_write(b);
+    } else {
+        log_write("[名字池] 没找到（类名解不出，链路照走）\n");
+    }
+
+    if (r.worldScore < 10) {
+        snprintf(b, sizeof(b), "[World] 没有合格候选（最高分 %d，命中 %d）\n",
+                 r.worldScore, r.worldHits);
+        log_write(b);
+        log_write("[World] 请进一局训练后再点一次\n");
+        return 0;
+    }
+
+    uint64_t world = r.world;
+    char nb[128] = {0};
+    snprintf(b, sizeof(b), "[World] %#llx（槽 %#llx 分 %d）class=%s\n",
+             (unsigned long long)world, (unsigned long long)r.worldSlot, r.worldScore,
+             yh_obj_name(world, nb, sizeof(nb)));
+    log_write(b);
+
+    // ---- World -> PersistentLevel ----
+    uint32_t lvlOff = 0;
+    uint64_t level = 0;
+    if (!yh_find_level(world, &lvlOff, &level)) {
+        log_write("[世界] level 没找到\n");
+        return 0;
+    }
+    snprintf(b, sizeof(b), "[世界] World+%#x = PersistentLevel %#llx class=%s\n",
+             lvlOff, (unsigned long long)level, yh_obj_name(level, nb, sizeof(nb)));
+    log_write(b);
+
+    // ---- level -> Actors ----
+    uint32_t actOff = 0, actCnt = 0;
+    uint64_t actPtr = 0;
+    if (!yh_find_actors(level, &actOff, &actPtr, &actCnt)) {
+        log_write("[世界] Actors 数组没找到\n");
+        return 0;
+    }
+    snprintf(b, sizeof(b), "[世界] Actors level+%#x ptr=%#llx count=%u\n",
+             actOff, (unsigned long long)actPtr, actCnt);
+    log_write(b);
+
+    // ---- 遍历：+0xB0 有相机指针的只有本地玩家 ----
+    uint32_t limit = actCnt;
+    if (limit > 1024) limit = 1024;
+    uint64_t *actors = calloc(limit, sizeof(uint64_t));
+    if (!actors) return 0;
+    if (!cg_read(actPtr, actors, (uint64_t)limit * 8)) {
+        log_write("[世界] 读 Actors 数组失败\n");
+        free(actors);
+        return 0;
+    }
+
+    uint64_t local = 0, pcm = 0;
+    for (uint32_t i = 0; i < limit; i++) {
+        uint64_t q = 0;
+        if (!actors[i]) continue;
+        if (!cg_read(actors[i] + 0xB0, &q, 8) || !yh_is_heap(q)) continue;
+        float loc[3], rot[3], fov = 0;
+        if (!yh_pov_ok(q + 0x340 + 0x10, loc, rot, &fov)) continue;
+        local = actors[i];
+        pcm = q;
+        snprintf(b, sizeof(b), "[本地] actor=%#llx（第 %u 个）class=%s cameraMgr=%#llx\n",
+                 (unsigned long long)local, i, yh_obj_name(local, nb, sizeof(nb)),
+                 (unsigned long long)pcm);
+        log_write(b);
+        break;
+    }
+
+    // ---- 类名直方图 ----
+    uint32_t scanN = limit < 400 ? limit : 400;
+    yh_clsrec recs[24];
+    int nrec = 0, named = 0;
+    for (uint32_t i = 0; i < scanN; i++) {
+        char cn[48] = {0};
+        const char *s;
+        if (!actors[i]) continue;
+        s = yh_obj_name(actors[i], cn, sizeof(cn));
+        if (!s || strcmp(s, "?") == 0) continue;
+        named++;
+        int k = 0;
+        for (; k < nrec; k++) {
+            if (strcmp(recs[k].name, s) == 0) { recs[k].cnt++; break; }
+        }
+        if (k == nrec && nrec < 24) {
+            snprintf(recs[nrec].name, sizeof(recs[nrec].name), "%s", s);
+            recs[nrec].cnt = 1;
+            nrec++;
+        }
+    }
+    if (named) {
+        for (int i = 0; i < nrec; i++) {
+            for (int j = i + 1; j < nrec; j++) {
+                if (recs[j].cnt > recs[i].cnt) {
+                    yh_clsrec t = recs[i];
+                    recs[i] = recs[j];
+                    recs[j] = t;
                 }
             }
         }
+        snprintf(b, sizeof(b), "[类名] %d/%u 个 actor 解出名字，前 %d 类：\n",
+                 named, scanN, nrec > 8 ? 8 : nrec);
+        log_write(b);
+        for (int i = 0; i < nrec && i < 8; i++) {
+            snprintf(b, sizeof(b), "   %-30s x%d\n", recs[i].name, recs[i].cnt);
+            log_write(b);
+        }
+    } else {
+        snprintf(b, sizeof(b), "[类名] %u 个 actor 都没解出名字\n", scanN);
+        log_write(b);
     }
+
+    // ---- 相机 POV ----
+    if (local && pcm) {
+        float loc[3], rot[3], fov = 0;
+        uint64_t pov = pcm + 0x340 + 0x10;
+        if (yh_pov_ok(pov, loc, rot, &fov)) {
+            snprintf(b, sizeof(b), "[相机] POV=%#llx loc=(%.1f, %.1f, %.1f) rot=(%.2f, %.2f, %.2f) fov=%.1f\n",
+                     (unsigned long long)pov, loc[0], loc[1], loc[2], rot[0], rot[1], rot[2], fov);
+            log_write(b);
+        } else {
+            log_write("[相机] POV 值不合规（偏移变了）\n");
+        }
+        uint8_t dump[0x60];
+        if (cg_read(pcm + 0x340, dump, sizeof(dump))) {
+            snprintf(b, sizeof(b), "[相机] Cache+0x00: %016llx %016llx %016llx %016llx\n",
+                     (unsigned long long)yle64(dump), (unsigned long long)yle64(dump + 8),
+                     (unsigned long long)yle64(dump + 16), (unsigned long long)yle64(dump + 24));
+            log_write(b);
+        }
+        if (cg_read(local + 0x1C0, dump, sizeof(dump))) {
+            snprintf(b, sizeof(b), "[角色] +0x1C0: %016llx %016llx %016llx %016llx\n",
+                     (unsigned long long)yle64(dump), (unsigned long long)yle64(dump + 8),
+                     (unsigned long long)yle64(dump + 16), (unsigned long long)yle64(dump + 24));
+            log_write(b);
+        }
+    } else {
+        log_write("[本地] 没找到带相机的角色（人还没进局？）\n");
+    }
+
+    free(actors);
     return 0;
 }
 

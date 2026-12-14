@@ -11,6 +11,7 @@
 //
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
+#import <string.h>
 #import "rcgame.h"
 #import "../TaskRop/RemoteCall.h"
 #import "../kexploit/kutils.h"
@@ -76,17 +77,51 @@ bool cg_open_proc(uint64_t proc) {
            (unsigned long long)proc, (unsigned long long)map);
 
     // 首个 >= 8MB 的段即主二进制 __TEXT（__PAGEZERO 与 dylib 都比它小）
+    // 再用 Mach-O 头复核：magic + filetype=MH_EXECUTE + 首段是 __TEXT 且 vmaddr 就是本段起点
     __block uint64_t first = 0;
+    __block uint64_t cand[8];
+    __block int ncand = 0;
     __block int seen = 0;
     vm_map_iterate_entries(map, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
         seen++;
         if (seen <= 6) printf("[区段] 0x%llx - 0x%llx\n",
                               (unsigned long long)s, (unsigned long long)e);
-        if (e > s && e - s >= 0x800000ULL && s >= PREFERRED_BASE) {
-            first = s;
-            *stop = YES;
+        if (e > s && e - s >= 0x800000ULL && s >= PREFERRED_BASE && ncand < 8) {
+            cand[ncand++] = s;
         }
+        if (seen > 400 || ncand >= 8) *stop = YES;
     });
+
+    for (int i = 0; i < ncand && !first; i++) {
+        uint8_t hdr[32];
+        if (!cg_peek(cand[i], hdr, sizeof(hdr))) continue;
+        uint32_t magic = 0, ft = 0, ncmds = 0, szcmds = 0;
+        memcpy(&magic, hdr, 4);
+        memcpy(&ft, hdr + 12, 4);
+        memcpy(&ncmds, hdr + 16, 4);
+        memcpy(&szcmds, hdr + 20, 4);
+        if (magic != MH_MAGIC_64_U || ft != 2 || ncmds == 0 || szcmds < 8) continue;
+        uint8_t lc[80];
+        if (!cg_peek(cand[i] + 32, lc, sizeof(lc))) continue;
+        uint32_t cmd = 0, lcsz = 0;
+        memcpy(&cmd, lc, 4);
+        memcpy(&lcsz, lc + 4, 4);
+        if (cmd != 0x19 || lcsz < 72) continue;
+        char segname[17] = {0};
+        memcpy(segname, lc + 8, 16);
+        uint64_t vmaddr = 0;
+        memcpy(&vmaddr, lc + 24, 8);
+        if (strcmp(segname, "__TEXT") != 0) continue;
+        if (vmaddr != PREFERRED_BASE) continue;   // 文件内的首选基址必须是 0x100000000
+        first = cand[i];
+    }
+    g_fail = 0;
+    g_dead = false;
+    if (!first && ncand > 0) {
+        // 头部读不到（加密/未驻留）时退回第一个候选，不能整条链就这么断掉
+        first = cand[0];
+        printf("[cg] 头部复核没通过，退回第一个候选 0x%llx\n", (unsigned long long)first);
+    }
     if (!first) {
         printf("[cg] 没找到主二进制段（扫了 %d 段）\n", seen);
         return false;
