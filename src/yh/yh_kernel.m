@@ -339,6 +339,20 @@ static int yh_world_check(uint64_t o, uint64_t *lvlOut)
     return 0;
 }
 
+// FUObjectArray 判定：值 → 结构；+0x10 是 ObjObjects（TUObjectArray）
+// TUObjectArray +0x0 → chunk 数组；chunk[0] → FUObjectItem 数组；item[0].Object 有 __TEXT 里的 vtable
+static int yh_objarray_check(uint64_t p, uint64_t *chunksOut)
+{
+    uint64_t q = 0, chunk = 0, obj = 0, vt = 0;
+    if (!yh_is_heap(p)) return 0;
+    if (!cg_read(p + 0x10, &q, 8) || !yh_is_heap(q)) return 0;
+    if (!cg_read(q, &chunk, 8) || !yh_is_heap(chunk)) return 0;
+    if (!cg_read(chunk, &obj, 8) || !yh_is_heap(obj)) return 0;
+    if (!cg_read(obj, &vt, 8) || !yh_in_text(vt)) return 0;
+    if (chunksOut) *chunksOut = q;
+    return 1;
+}
+
 // UEngine 里的 TArray<FWorldContext>，元素里第一段（0x0~0xD0）有 UWorld*
 // FWorldContext 大小 0x288（SDK），World 指针落在元素前 0xD0
 static uint64_t yh_world_from_engine(uint64_t engine, uint64_t *wctxOut, uint32_t *offOut, uint32_t *slotOut)
@@ -550,17 +564,73 @@ int yh_probe_target(const char *name) {
     }
 
     if (!world) {
-        log_write("[World] 两份来源都没拿到（旧偏移校验不过、Engine 里也没找到 WorldContexts）\n");
-        uint8_t d[0x80];
-        if (yh_is_heap(engine) && cg_read(engine, d, sizeof(d))) {
-            for (int k = 0; k < 8; k++) {
-                snprintf(b, sizeof(b), "[引擎转储] +%#x: %016llx %016llx\n",
-                         0x10 * k, (unsigned long long)yle64(d + 0x10 * k),
-                         (unsigned long long)yle64(d + 0x10 * k + 8));
+        log_write("[World] 两份来源都没拿到，改走静态候选表\n");
+
+        // ---- 静态候选：CodeV 里被密集引用、且在加载后立刻被解引用的 __DATA 全局 ----
+        // 由离线扫描得到（ADRP+ADD/STR 目标命中数 + 解引用比例 + 调用点散布），
+        // 运行时只用结构证据判定，不改任何候选值。
+        static const uint64_t candOff[] = {
+            0x0a09bec0ULL, 0x0a06af48ULL, 0x0a09beb0ULL, 0x0a0a3fd0ULL, 0x0a06af68ULL,
+            0x0a06fa60ULL, 0x0a09bf18ULL, 0x0a06fd70ULL, 0x0a09abb0ULL, 0x0a09e210ULL,
+            0x0a02a270ULL, 0x0a06fd20ULL, 0x0a0a3da0ULL, 0x0a0a3ea0ULL, 0x0a002340ULL,
+            0x0a007080ULL, 0x0a09e200ULL, 0x0a0a3228ULL, 0x0a140ab8ULL, 0x0a06fb00ULL,
+            0x0a00ef90ULL, 0x0a0b8c00ULL, 0x0a09e070ULL, 0x0a0a1868ULL, 0x0a06fd00ULL,
+            0x0a0b8ef0ULL, 0x0a0a2130ULL,
+        };
+        uint64_t objArr = 0;
+        for (size_t i = 0; i < sizeof(candOff) / sizeof(candOff[0]) && !world && !objArr; i++) {
+            uint64_t slot = base + candOff[i];
+            uint64_t v = 0;
+            if (!cg_read(slot, &v, 8)) continue;
+            snprintf(b, sizeof(b), "[候选] +%#llx -> %#llx\n",
+                     (unsigned long long)candOff[i], (unsigned long long)v);
+            log_write(b);
+            if (!v) continue;
+            if (yh_world_check(v, &level)) {
+                world = v;
+                snprintf(b, sizeof(b), "[候选] +%#llx 判为 World\n", (unsigned long long)candOff[i]);
+                log_write(b);
+                break;
+            }
+            uint64_t chunks = 0;
+            if (yh_objarray_check(v, &chunks)) {
+                objArr = v;
+                snprintf(b, sizeof(b), "[候选] +%#llx 判为 UObjectArray（ObjObjects=%#llx）\n",
+                         (unsigned long long)candOff[i], (unsigned long long)chunks);
                 log_write(b);
             }
         }
-        return 0;
+
+        // 拿到对象数组就直接在里面找 World（元素 0x18，对象指针在 +0）
+        if (!world && objArr) {
+            uint64_t chunk0 = 0;
+            if (cg_read(objArr + 0x10, &chunk0, 8) && yh_is_heap(chunk0)) {
+                uint64_t items = 0;
+                if (cg_read(chunk0, &items, 8) && yh_is_heap(items)) {
+                    uint8_t it[0x40 * 0x18];
+                    if (cg_read(items, it, sizeof(it))) {
+                        for (int i = 0; i < 0x40 && !world; i++) {
+                            uint64_t o = yle64(it + i * 0x18);
+                            if (!o) continue;
+                            if (yh_world_check(o, &level)) {
+                                world = o;
+                                snprintf(b, sizeof(b), "[对象] 第 %d 个对象判为 World=%#llx\n", i, (unsigned long long)o);
+                                log_write(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!world) {
+            uint64_t rp = 0, rf = 0;
+            rc_read_stats(&rp, &rf);
+            snprintf(b, sizeof(b), "[World] 候选表里没有命中（页=%llu 失败=%llu）\n",
+                     (unsigned long long)rp, (unsigned long long)rf);
+            log_write(b);
+            return 0;
+        }
     }
 
     snprintf(b, sizeof(b), "[世界] World=%#llx PersistentLevel=%#llx\n",
