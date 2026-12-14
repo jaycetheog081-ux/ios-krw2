@@ -19,6 +19,8 @@ extern void log_write(const char *msg);
 #undef printf
 
 extern uint64_t rwSocketPcb;
+extern uint64_t g_kernel_base;
+extern uint64_t g_kernel_slide;
 
 // XPF（darksword 自带源码）
 extern int  xpf_start_with_kernel_path(const char *kernelPath);
@@ -215,16 +217,16 @@ int ds_run(void) {
     int rc = kexploit_opa334();
     if (rc == 0) {
         g_ready = 1;
-        g_kbase = ds_get_kernel_base();
-        g_kslide = ds_get_kernel_slide();
+        g_kbase = g_kernel_base;
+        g_kslide = g_kernel_slide;
     }
     return rc;
 }
 
 int ds_is_ready(void) { return g_ready; }
 
-uint64_t ds_get_kernel_base(void) { return g_kbase; }
-uint64_t ds_get_kernel_slide(void) { return g_kslide; }
+uint64_t ds_get_kernel_base(void) { return g_kernel_base; }
+uint64_t ds_get_kernel_slide(void) { return g_kernel_slide; }
 uint64_t ds_get_rw_socket_pcb(void) { return rwSocketPcb; }
 
 uint64_t ds_kread64(uint64_t addr) {
