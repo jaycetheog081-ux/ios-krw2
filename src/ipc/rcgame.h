@@ -9,6 +9,7 @@
 
 // 连上目标：内核取 vm_map，定位主二进制段
 bool     cg_open(const char *process_name);
+bool     cg_open_proc(uint64_t proc);
 
 // 主二进制 base / slide（SDK 里 "0x100000000 + off" 的加数）
 int32_t  cg_pid(void);

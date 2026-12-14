@@ -54,14 +54,18 @@ void cg_list_processes(const char *filter) {
 }
 
 bool cg_open(const char *process_name) {
-    // 换目标必须重算 base，之前这里直接 return，第二次调用的 base 是上一个进程的
-    if (g_open) cg_close();
-
     uint64_t proc = proc_find_by_name(process_name);
     if (!proc || proc == (uint64_t)-1) {
         printf("[cg] 找不到进程 %s\n", process_name);
         return false;
     }
+    return cg_open_proc(proc);
+}
+
+bool cg_open_proc(uint64_t proc) {
+    if (g_open) cg_close();
+    if (!proc || proc == (uint64_t)-1) return false;
+    const char *process_name = "target";
     uint64_t map = task_get_vm_map(proc_task(proc));
     if (!map) {
         printf("[cg] task_get_vm_map 失败\n");

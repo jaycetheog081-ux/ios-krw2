@@ -238,7 +238,7 @@ int yh_probe_target(const char *name) {
     log_write(b);
     if (!target) return -2;
 
-    if (!cg_open(name)) { log_write("[探测] cg_open 失败\n"); return -3; }
+    if (!cg_open_proc(target)) { log_write("[探测] 打开目标内存失败\n"); return -3; }
 
     uint64_t base = cg_unity_base();
     snprintf(b, sizeof(b), "[探测] 主二进制 base=%#llx\n", base);
