@@ -214,11 +214,16 @@ int xpf_offsets_init(void) {
 #pragma mark - ds_* 包装
 
 int ds_run(void) {
+    log_write("[ds] enter kexploit");
     int rc = kexploit_opa334();
+    char b[160];
+    snprintf(b, sizeof(b), "[ds] kexploit rc=%d base=%#llx slide=%#llx", rc, g_kernel_base, g_kernel_slide);
+    log_write(b);
     if (rc == 0) {
         g_ready = 1;
         g_kbase = g_kernel_base;
         g_kslide = g_kernel_slide;
+        log_write("[ds] ready flag set");
     }
     return rc;
 }
