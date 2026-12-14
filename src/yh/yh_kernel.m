@@ -576,103 +576,161 @@ int yh_probe_target(const char *name) {
         // ---- 静态候选：CodeV 里被密集引用、且在加载后立刻被解引用的 __DATA 全局 ----
         // 由离线扫描得到（ADRP+ADD/STR 目标命中数 + 解引用比例 + 调用点散布），
         // 运行时只用结构证据判定，不改任何候选值。
-        static const uint64_t candOff[] = {
-            0x0a09bec0ULL, 0x0a06af48ULL, 0x0a09beb0ULL, 0x0a0a3fd0ULL, 0x0a06af68ULL,
-            0x0a06fa60ULL, 0x0a09bf18ULL, 0x0a06fd70ULL, 0x0a09abb0ULL, 0x0a09e210ULL,
-            0x0a02a270ULL, 0x0a06fd20ULL, 0x0a0a3da0ULL, 0x0a0a3ea0ULL, 0x0a002340ULL,
-            0x0a007080ULL, 0x0a09e200ULL, 0x0a0a3228ULL, 0x0a140ab8ULL, 0x0a06fb00ULL,
-            0x0a00ef90ULL, 0x0a0b8c00ULL, 0x0a09e070ULL, 0x0a0a1868ULL, 0x0a06fd00ULL,
-            0x0a0b8ef0ULL, 0x0a0a2130ULL,
+        static const uint32_t kGlobalCand[] = {
+            0xa06af48u, 0xa09bec0u, 0xa06fcfau, 0xa09beb0u,
+            0xa0a3fd0u, 0xa09bec8u, 0xa06af68u, 0x9dcc8a0u,
+            0xa06fa60u, 0xa09bf18u, 0xa09abb0u, 0xa09e210u,
+            0xa02a270u, 0xa06fd20u, 0xa0a3da0u, 0xa0a3ea0u,
+            0xa002340u, 0xa007080u, 0xa09e200u, 0xa0a3228u,
+            0x9e74810u, 0xa140ab8u, 0xa06fb00u, 0xa06fa80u,
+            0xa0a3fc8u, 0xa00ef90u, 0xa06fa30u, 0xa00c0f0u,
+            0xa06fa70u, 0xa0a3fb8u, 0xa0a3230u, 0xa06fd38u,
+            0xa0bbde4u, 0x9ff11a8u, 0xa06fd70u, 0xa0a3fb0u,
+            0x9ff115cu, 0xa130fd0u, 0xa0b8c00u, 0xa130f70u,
+            0xa007760u, 0xa00c150u, 0xa0a3214u, 0xa00ae60u,
+            0xa09af00u, 0xa0a2130u, 0xa09e070u, 0xa06fbc0u,
+            0xa002998u, 0xa0a3e54u, 0xa0a3ef0u, 0xa004540u,
+            0xa13de08u, 0xa0115b8u, 0xa09e378u, 0xa06fd08u,
+            0xa06fd00u, 0xa0a1868u, 0xa004520u, 0xa016228u,
+            0xa004570u, 0x9ffac40u, 0xa004560u, 0xa00c018u,
+            0xa0a3fa8u, 0xa06fd18u, 0xa09af10u, 0x9f80ab0u,
+            0xa015220u, 0xa12f648u, 0xa0078c8u, 0xa1588d0u,
+            0xa12ff20u, 0xa011b74u, 0xa011ba4u, 0xa015478u,
+            0xa0151f0u, 0xa09aae7u, 0xa015330u, 0xa06faa0u,
+            0x9e33a38u, 0xa00c030u, 0x9ec6cb0u, 0xa09c8a0u,
+            0xa0a1d08u, 0xa09ae88u, 0x9ff8538u, 0xa002348u,
+            0xa09aec8u, 0xa00c060u, 0xa0151e0u, 0x9eb65b8u,
+            0xa12e440u, 0xa139130u, 0xa0a1850u, 0xa00c0a8u,
+            0x9ff1280u, 0xa12ed70u, 0xa06fac0u, 0xa00c010u,
+            0xa13bb20u, 0xa12e0a0u, 0xa0a1a50u, 0xa011b64u,
+            0xa004530u, 0x9f2d888u, 0x9d77858u, 0xa09c4c8u,
+            0xa12a338u, 0xa06af58u, 0xa09cfb8u, 0xa09aaf8u,
+            0xa09c4a8u, 0xa06fb48u, 0xa12e270u, 0xa0b2858u,
+            0xa06fb80u, 0x9dc6908u, 0x9dc6f50u, 0xa09e830u,
+            0xa011c78u, 0xa0b8de8u, 0xa0106a8u, 0xa12eb78u,
+            0xa130f80u, 0xa142a00u, 0x9ff1370u, 0x9dc6d20u,
+            0x9dc6dd8u, 0x9ff1288u, 0x9d702f8u, 0xa0a1869u,
+            0x9df7c50u, 0xa007088u, 0xa010268u, 0xa131a40u,
+            0x9ebf3b8u, 0x9f51828u, 0x9cda170u, 0xa015348u,
+            0xa129c90u, 0x9d7c748u, 0xa09ae68u, 0xa0a14d8u,
+            0xa130fa0u, 0xa1138b0u, 0xa09c348u, 0xa09af80u,
+            0xa09af40u, 0x9d9c8f0u, 0x9ebd860u, 0xa0a1800u,
+            0xa0b8fb8u, 0xa0a3cc0u, 0xa007b80u, 0xa09ab50u,
+            0xa00c068u, 0x9ee5928u, 0x9ee6ca8u, 0x9ee8028u,
+            0x9ee93a8u, 0x9eea728u, 0x9eebaa8u, 0x9eece28u,
+            0x9eee1a8u, 0x9dd2a58u, 0xa09c270u, 0xa015338u,
+            0xa09aff8u, 0x9ebb748u, 0xa13de28u, 0xa00bfe8u,
+            0xa013ec0u, 0xa132f88u, 0xa00c058u, 0x9ff12c0u,
+            0xa12ff48u, 0xa0b0520u, 0x9ebbb98u, 0x9f51478u,
+            0xa004438u, 0xa132eb8u, 0xa12e438u, 0xa00d200u,
+            0x9df74e8u, 0x9dfe810u, 0x9dff3c8u, 0xa12e384u,
+            0xa12ed80u, 0xa00c050u, 0xa09aaedu, 0x9ff12a0u,
+            0xa06d6f0u, 0x9e33228u, 0xa0a14e8u, 0x9e4c268u,
+            0x9ff3418u, 0xa09af90u, 0x9e305e8u, 0xa131a48u,
+            0x9ff115du, 0xa09c290u, 0xa09c0d0u, 0x9e03ba8u,
+            0x9f379c8u, 0x9d77860u, 0xa09b150u, 0x9dc6f48u,
+            0xa010218u, 0xa0102a8u, 0x9ff12d0u, 0x9ffd6b8u,
+            0xa00c008u, 0xa130f78u, 0xa00f5c8u, 0xa1319dcu,
+            0xa06fb08u, 0xa114dc0u, 0xa0b8ef0u, 0x9da7548u,
+            0xa015df8u, 0xa1198c0u, 0xa12eab4u, 0xa157e88u,
+            0xa1588d8u, 0xa00b340u, 0xa00c040u, 0x9fc76f8u,
+            0x9ff12b0u, 0xa00cba0u, 0xa0b8ee8u, 0xa11feb0u,
+            0xa09aae8u, 0xa00b118u, 0xa0a442eu, 0xa010378u,
+            0xa06af84u, 0x9dded40u, 0xa130f90u, 0xa1425e8u,
+            0xa099f80u, 0x9f31600u, 0xa09e848u, 0xa0151d0u,
+            0xa12fdc0u, 0x9dafc50u, 0x9f18ab8u, 0xa13fa78u,
+            0x9e331d8u, 0xa06fae0u, 0xa0b96b8u, 0xa0106d8u,
+            0xa010d20u, 0x9fa7748u, 0xa00ae58u, 0xa09e1c8u,
+            0xa140400u, 0x9dc42c8u, 0x9dd80c8u, 0x9dfa0c0u,
+            0x9dfa0c8u, 0xa0a1860u, 0x9eb8e58u, 0xa0a3160u,
+            0xa079d88u, 0x9d70830u, 0xa09ca98u, 0xa0bc9b8u,
+            0x9d66bc0u, 0xa06fc48u, 0x9ebf3c0u, 0x9ebd110u,
+            0x9ec8da0u, 0xa06fb58u, 0xa00c0f8u, 0xa010220u,
+            0xa11fec8u, 0x9f31190u, 0x9d84ea0u, 0x9dfde98u,
+            0x9e5ca38u, 0xa09e178u, 0x9f2e770u, 0xa139138u,
+            0xa0045a0u, 0xa0a186au, 0x9dcc8a8u, 0xa12e370u,
+            0xa142598u, 0x9ff12f0u, 0xa0b8f18u, 0xa00bfd8u,
+            0xa010318u, 0xa09cac0u, 0xa0da5c0u, 0xa004580u,
+            0xa09c010u, 0xa09bff0u, 0x9df5918u, 0x9dfbf48u,
+            0x9e2fa60u, 0x9e2fa68u, 0xa12e750u, 0xa0079e8u,
+            0xa09c190u, 0x9df5910u, 0x9df89f8u, 0xa130fa8u,
+            0xa11bee0u, 0xa0a09c0u, 0xa12e3a0u, 0xa007ac8u,
+            0x9da86f8u, 0x9df7a68u, 0x9df7a70u, 0x9e5d2a8u,
+            0xa0029f8u, 0xa00c028u, 0xa09c0f0u, 0xa12e398u,
+            0x9dff370u, 0xa140050u, 0x9dbbf00u, 0xa00f688u,
+            0xa010388u, 0xa010678u, 0x9df92f0u, 0x9df92f8u,
+            0x9e00368u, 0x9e23348u, 0xa09af30u, 0xa0a3efcu,
+            0x9f30bd0u, 0x9f75298u, 0x9ff3420u, 0xa12e950u,
+            0xa0078e8u, 0xa007938u, 0xa12eda0u, 0xa00c020u,
+            0x9dff378u, 0x9dff3a8u, 0x9dff3f8u, 0x9dff3c0u,
+            0xa09ca70u, 0xa12e258u, 0xa140860u, 0x9ff12a8u,
+            0x9d99548u, 0x9da1b90u, 0x9dcb350u, 0x9dff580u,
+            0xa015e40u, 0xa0b96dcu, 0xa0bb3d0u, 0xa12f650u,
+            0xa140aa0u, 0x9ffa840u, 0xa099f90u, 0xa00ae20u,
+            0xa09aea8u, 0xa0a3cd4u, 0xa0b8fd8u, 0xa004550u,
+            0xa006fd0u, 0x9d8ffb0u, 0xa00bfb0u, 0xa09e778u,
+            0xa0a1274u, 0x9fbd988u, 0xa0029a0u, 0xa002ac8u,
+            0xa002b28u, 0x9e34e98u, 0xa0a3de8u, 0x9ec79e0u,
+            0xa140a98u, 0xa12e320u, 0xa00d390u, 0xa06fab0u,
+            0x9dffcd0u, 0x9dffcd8u, 0x9e31ca8u, 0x9ea3290u,
+            0x9f36c08u, 0x9f46678u, 0x9fb5510u, 0xa004590u,
+            0xa002a78u, 0xa002c18u, 0xa002bc8u, 0xa09cab4u,
+            0xa0102d8u, 0xa010860u, 0x9e747f8u, 0xa09c1f0u,
+            0xa1319e4u, 0x9df87e0u, 0x9df87e8u, 0xa09cab8u,
+            0x9ea5930u, 0xa0b8c18u, 0x9ecded0u, 0x9fa2718u,
+            0x9ff1ac8u, 0xa002ad8u, 0xa12ff40u, 0xa00e4a8u,
+            0x9ea55a8u, 0xa0bad58u, 0x9ff14b0u, 0xa138da0u,
+            0xa09ca90u, 0xa09c8a8u, 0xa0b8c28u, 0x9f2a570u,
+            0xa09aaf3u, 0xa0a3ef4u, 0xa015210u, 0xa09cb80u,
+            0xa12a0c8u, 0xa137164u, 0x9ff11e8u, 0x9ff2b78u,
+            0x9cda398u, 0x9cddb28u, 0x9d68870u, 0x9d68d50u,
+            0xa132ec4u, 0x9da96a8u, 0xa00cd34u, 0xa010298u,
+            0x9e02768u, 0x9e59d38u, 0x9e5ca70u, 0x9e6e3c8u,
+            0xa0a321cu, 0xa0b8fe0u, 0xa00bfb8u, 0x9da7950u,
+            0xa00cb98u, 0xa00f5d8u, 0x9df83d0u, 0xa09e370u,
+            0xa0bc998u, 0x9f18ac0u, 0x9f16d48u, 0xa12a370u,
+            0xa132f90u, 0x9fad760u, 0xa158e04u, 0x9db8f48u,
+            0xa12e38cu, 0xa157990u, 0x9dfec38u, 0x9e004f8u,
+            0xa1583a0u, 0xa016230u, 0xa0a19e0u, 0x9ebe720u,
         };
         uint64_t objArr = 0;
-        for (size_t i = 0; i < sizeof(candOff) / sizeof(candOff[0]) && !world && !objArr; i++) {
-            uint64_t slot = base + candOff[i];
+        int nHeap = 0, nObj = 0, nArr = 0;
+        for (size_t i = 0; i < sizeof(kGlobalCand) / sizeof(kGlobalCand[0]) && !world && !objArr; i++) {
+            uint64_t slot = base + kGlobalCand[i];
             uint64_t v = 0;
             if (!cg_read(slot, &v, 8)) continue;
+            if (v < 0x280000000ULL || v >= 0x500000000ULL || (v & 7)) continue;
+            nHeap++;
             snprintf(b, sizeof(b), "[候选] +%#llx -> %#llx\n",
-                     (unsigned long long)candOff[i], (unsigned long long)v);
+                     (unsigned long long)kGlobalCand[i], (unsigned long long)v);
             log_write(b);
-            if (!v) continue;
-            if (yh_world_check(v, &level)) {
-                world = v;
-                snprintf(b, sizeof(b), "[候选] +%#llx 判为 World\n", (unsigned long long)candOff[i]);
-                log_write(b);
-                break;
+
+            uint64_t vtb = 0;
+            int isObj = cg_read(v, &vtb, 8) && vtb >= g_img_lo && vtb < g_img_hi;
+            if (isObj) {
+                nObj++;
+                if (yh_world_check(v, &level)) {
+                    world = v;
+                    snprintf(b, sizeof(b), "[命中] 槽 +%#llx 是 World %#llx level=%#llx\n",
+                             (unsigned long long)kGlobalCand[i], (unsigned long long)v,
+                             (unsigned long long)level);
+                    log_write(b);
+                    break;
+                }
+                continue;
             }
             uint64_t chunks = 0;
             if (yh_objarray_check(v, &chunks)) {
                 objArr = v;
-                snprintf(b, sizeof(b), "[候选] +%#llx 判为 UObjectArray（ObjObjects=%#llx）\n",
-                         (unsigned long long)candOff[i], (unsigned long long)chunks);
+                nArr++;
+                snprintf(b, sizeof(b), "[命中] 槽 +%#llx 是 UObjectArray %#llx ObjObjects=%#llx\n",
+                         (unsigned long long)kGlobalCand[i], (unsigned long long)v,
+                         (unsigned long long)chunks);
                 log_write(b);
             }
         }
-
-        // ---- 候选表没中：把 __bss 分 3 段逐页读一遍，只挑“值是 App 堆指针”的槽位 ----
-        // 共享缓存是 0x180000000~0x27fffffff，App 堆在其上，所以下限取 0x280000000
-        if (!world && !objArr) {
-            const uint64_t heapLo = 0x280000000ULL, heapHi = 0x500000000ULL;
-            uint64_t bssLo2 = g_bss_lo, bssHi2 = g_bss_hi;
-            if (bssHi2 <= bssLo2) { bssLo2 = g_data_lo; bssHi2 = g_data_hi; }
-            snprintf(b, sizeof(b), "[扫] bss=%#llx-%#llx（%llu 页）\n",
-                     (unsigned long long)bssLo2, (unsigned long long)bssHi2,
-                     (unsigned long long)((bssHi2 - bssLo2) / YHPAGE));
-            log_write(b);
-
-            g_RC_verbose = false;
-            uint64_t totalPages = (bssHi2 - bssLo2) / YHPAGE;
-            uint64_t per = (totalPages + 2) / 3;
-            int hits = 0, logged = 0, validated = 0;
-            const int kMaxValidate = 400;   // 读取预算上限，超了只记地址不再验
-            for (int seg = 0; seg < 3 && !world && !objArr; seg++) {
-                uint64_t from = bssLo2 + seg * per * YHPAGE;
-                uint64_t to = from + per * YHPAGE;
-                if (to > bssHi2) to = bssHi2;
-                if (from >= to) break;
-                int segHits = 0;
-                for (uint64_t pa = from; pa < to; pa += YHPAGE) {
-                    if (!cg_read(pa, g_scanpg, YHPAGE)) continue;
-                    for (uint32_t o = 0; o + 8 <= YHPAGE; o += 8) {
-                        uint64_t v = yle64(g_scanpg + o);
-                        if (v < heapLo || v >= heapHi || (v & 7)) continue;
-                        hits++; segHits++;
-                        if (logged < 200) {
-                            logged++;
-                            snprintf(b, sizeof(b), "[堆槽] %#llx -> %#llx\n",
-                                     (unsigned long long)(pa + o), (unsigned long long)v);
-                            log_write(b);
-                        }
-                        if (validated >= kMaxValidate) continue;
-                        validated++;
-                        uint64_t lvl = 0;
-                        if (yh_world_check(v, &lvl)) {
-                            world = v; level = lvl;
-                            snprintf(b, sizeof(b), "[命中] 槽 %#llx -> World %#llx level=%#llx\n",
-                                     (unsigned long long)(pa + o), (unsigned long long)v,
-                                     (unsigned long long)lvl);
-                            log_write(b);
-                            break;
-                        }
-                        uint64_t ch = 0;
-                        if (!objArr && yh_objarray_check(v, &ch)) {
-                            objArr = v;
-                            snprintf(b, sizeof(b), "[命中] 槽 %#llx -> UObjectArray %#llx\n",
-                                     (unsigned long long)(pa + o), (unsigned long long)v);
-                            log_write(b);
-                            break;
-                        }
-                    }
-                    if (world || objArr) break;
-                }
-                snprintf(b, sizeof(b), "[扫] 段%d 完成：%#llx-%#llx 命中=%d（累计 %d）\n",
-                         seg + 1, (unsigned long long)from, (unsigned long long)to, segHits, hits);
-                log_write(b);
-            }
-            g_RC_verbose = true;
-            snprintf(b, sizeof(b), "[扫] 结束：堆槽 %d 个（验了 %d 个）world=%d objArr=%d\n",
-                     hits, validated, world ? 1 : 0, objArr ? 1 : 0);
-            log_write(b);
-        }
+        snprintf(b, sizeof(b), "[候选] 结束：堆值 %d 个，像对象 %d 个，对象数组 %d 个\n", nHeap, nObj, nArr);
+        log_write(b);
 
         // 拿到对象数组就直接在里面找 World（元素 0x18，对象指针在 +0）
         if (!world && objArr) {
@@ -680,9 +738,9 @@ int yh_probe_target(const char *name) {
             if (cg_read(objArr + 0x10, &chunk0, 8) && yh_is_heap(chunk0)) {
                 uint64_t items = 0;
                 if (cg_read(chunk0, &items, 8) && yh_is_heap(items)) {
-                    uint8_t it[0x40 * 0x18];
+                    uint8_t it[0x80 * 0x18];
                     if (cg_read(items, it, sizeof(it))) {
-                        for (int i = 0; i < 0x40 && !world; i++) {
+                        for (int i = 0; i < 0x80 && !world; i++) {
                             uint64_t o = yle64(it + i * 0x18);
                             if (!o) continue;
                             if (yh_world_check(o, &level)) {
