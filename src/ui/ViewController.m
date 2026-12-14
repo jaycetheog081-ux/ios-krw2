@@ -6,7 +6,7 @@
 @property (nonatomic, strong) LogTextView *log;
 @property (nonatomic, strong) UIVisualEffectView *card;
 @property (nonatomic, strong) UISegmentedControl *targetSeg;
-@property (nonatomic, strong) UIButton *initBtn;
+@property (nonatomic, strong) UIButton *kernelBtn;
 @property (nonatomic, strong) UIButton *startBtn;
 @property (nonatomic, assign) BOOL running;
 @end
@@ -59,7 +59,7 @@ static void out_line(const char *s) { log_write(s); }
     self.targetSeg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
     [self.view addSubview:self.targetSeg];
 
-    self.initBtn = [self pillButton:@"初始化内核" action:@selector(run)];
+    self.kernelBtn = [self pillButton:@"初始化内核" action:@selector(run)];
     self.startBtn = [self pillButton:@"启动功能" action:@selector(startFeature)];
     self.startBtn.alpha = 0.45;
     self.startBtn.enabled = NO;
@@ -78,7 +78,7 @@ static void out_line(const char *s) { log_write(s); }
     self.log.frame = self.card.contentView.bounds;
 
     self.targetSeg.frame = CGRectMake(margin, cardBottom + 14, w - margin * 2, 36);
-    self.initBtn.frame = CGRectMake(margin, cardBottom + 62, w - margin * 2, 56);
+    self.kernelBtn.frame = CGRectMake(margin, cardBottom + 62, w - margin * 2, 56);
     self.startBtn.frame = CGRectMake(margin, cardBottom + 128, w - margin * 2, 56);
 }
 
