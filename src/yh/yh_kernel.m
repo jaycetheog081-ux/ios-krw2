@@ -13,6 +13,7 @@
 #import "../kexploit/kexploit_opa334.h"
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
+#import "../ipc/rcgame.h"
 
 // kexploit_opa334.h 把 printf 换成了 log_write，这里直接调 log_write
 extern void log_write(const char *msg);
@@ -219,21 +220,10 @@ int yh_probe_target(const char *name) {
     char b[220];
 
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
-    if (!soc) soc = ds_kread64(rwSocketPcb + 0x28);   // YH 的 fallback
-    if (!soc) soc = ds_kread64(rwSocketPcb + 0x38);
-    snprintf(b, sizeof(b), "[探测] rwSocketPcb=%#llx +%#x -> socket=%#llx\n", rwSocketPcb, off_inpcb_inp_socket, soc);
-    log_write(b);
     uint64_t th  = ds_kread64(soc + off_socket_so_background_thread);
-    if (!th) th = ds_kread64(soc + 0x2a8);            // 相邻版本偏移
-    snprintf(b, sizeof(b), "[探测] socket+%#x -> thread=%#llx\n", off_socket_so_background_thread, th);
-    log_write(b);
     uint64_t tro = ds_kread64(th + off_thread_t_tro);
     uint64_t self = ds_kread64(tro + off_thread_ro_tro_proc);
-    snprintf(b, sizeof(b), "[探测] thread+%#x -> tro=%#llx, tro+%#x -> proc=%#llx\n", off_thread_t_tro, tro, off_thread_ro_tro_proc, self);
-    log_write(b);
-
     if (!self) { log_write("[探测] 自身进程链断开\n"); return -1; }
-
     uint64_t p = self;
     uint64_t target = 0;
     int n = 0;
@@ -246,31 +236,21 @@ int yh_probe_target(const char *name) {
     }
     snprintf(b, sizeof(b), "[探测] 扫描 %d 个进程，目标=%#llx\n", n, target);
     log_write(b);
-    if (!target) { log_write("[探测] 没找到目标进程，先把它开起来\n"); return -2; }
+    if (!target) return -2;
 
-    uint64_t task = proc_task(target);
-    snprintf(b, sizeof(b), "[探测] CodeV task=%#llx\n", task);
+    if (!cg_open(name)) { log_write("[探测] cg_open 失败\n"); return -3; }
+
+    uint64_t base = cg_unity_base();
+    snprintf(b, sizeof(b), "[探测] 主二进制 base=%#llx\n", base);
     log_write(b);
 
-    uint64_t map = task_get_vm_map(task);
-    snprintf(b, sizeof(b), "[探测] vm_map=%#llx（去 PAC 后）\n", map);
-    log_write(b);
-    if (!map) { log_write("[探测] vm_map 为空\n"); return -3; }
-
-    for (uint32_t o = 0; o < 0x100; o += 8) {
-        uint64_t v = ds_kread64(map + o);
-        if (!v) continue;
-        snprintf(b, sizeof(b), "[探测] vm_map+%#04x = %#llx\n", o, v);
+    uint32_t magic = 0;
+    if (cg_read(base, &magic, 4)) {
+        snprintf(b, sizeof(b), "[探测] 读到文件头 = %#x\n", magic);
         log_write(b);
-    }
-
-    for (uint32_t o = 0; o < 0x180; o += 8) {
-        uint64_t v = ds_kreadptr(map + o);
-        if (v < 0xfffffff000000000ULL || v > 0xfffffffb00000000ULL) continue;
-        uint64_t ttep = ds_kread64(v + 0x8);
-        uint64_t l0 = ds_kread64(ttep);
-        snprintf(b, sizeof(b), "[候选pmap] vm_map+%#04x -> %#llx  ttep=%#llx  l0[0]=%#llx\n", o, v, ttep, l0);
-        log_write(b);
+    } else {
+        log_write("[探测] 读文件头失败\n");
+        return -4;
     }
     return 0;
 }

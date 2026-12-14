@@ -16,6 +16,8 @@ settings:
       - $(SRCROOT)/src
       - $(SRCROOT)/src/kexploit
       - $(SRCROOT)/src/yh
+      - $(SRCROOT)/src/TaskRop
+      - $(SRCROOT)/src/ipc
       - $(SRCROOT)/third_party/darksword/XPF/src
       - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/include
       - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/choma-include
