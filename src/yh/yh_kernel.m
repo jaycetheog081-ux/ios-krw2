@@ -14,7 +14,8 @@
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
 
-// kexploit_opa334.h 把 printf 换成了 log_write，这里绕开
+// kexploit_opa334.h 把 printf 换成了 log_write，这里直接调 log_write
+extern void log_write(const char *msg);
 #undef printf
 
 extern uint64_t rwSocketPcb;
@@ -41,9 +42,7 @@ static void yh_logf(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    fputs(buf, stdout);
-    fputc(10, stdout);
-    fflush(stdout);
+    log_write(buf);
     if (g_log) g_log(buf);
 }
 

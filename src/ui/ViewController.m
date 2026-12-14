@@ -1,40 +1,21 @@
-#import <UIKit/UIKit.h>
+#import "ViewController.h"
+#import "LogTextView.h"
 #import "yh_kernel.h"
 
-@interface ViewController : UIViewController
-@property (nonatomic, strong) UITextView *log;
+@interface ViewController ()
+@property (nonatomic, strong) LogTextView *log;
 @property (nonatomic, strong) UIButton *btn;
 @property (nonatomic, assign) BOOL running;
 @end
 
 @implementation ViewController
 
-static void append_log(const char *s) {
-    {
-        NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-        NSString *lp = [doc stringByAppendingPathComponent:@"krw2.log"];
-        FILE *f = fopen(lp.fileSystemRepresentation, "a");
-        if (f) { fputs(s, f); fputc(10, f); fclose(f); }
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        ViewController *vc = (ViewController *)[[UIApplication sharedApplication].keyWindow rootViewController];
-        if (![vc isKindOfClass:[ViewController class]]) return;
-        NSString *line = [NSString stringWithUTF8String:s];
-        if (!line) line = [[NSString alloc] initWithBytes:s length:strlen(s) encoding:NSISOLatin1StringEncoding];
-        if (!line.length) return;
-        vc.log.text = [vc.log.text stringByAppendingFormat:@"%@\n", line];
-        if (vc.log.text.length > 0) {
-            NSRange r = NSMakeRange(vc.log.text.length - 1, 1);
-            [vc.log scrollRangeToVisible:r];
-        }
-    });
-}
-
-static void progress_cb(const char *msg) { append_log(msg); }
+static void out_line(const char *s) { log_write(s); }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
+    log_init();
 
     self.btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.btn setTitle:@"初始化内核" forState:UIControlStateNormal];
@@ -42,16 +23,12 @@ static void progress_cb(const char *msg) { append_log(msg); }
     [self.btn addTarget:self action:@selector(run) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.btn];
 
-    self.log = [[UITextView alloc] init];
-    self.log.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1];
-    self.log.textColor = UIColor.greenColor;
-    self.log.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    self.log.editable = NO;
+    self.log = [[LogTextView alloc] init];
     [self.view addSubview:self.log];
 
-    ds_set_progress_callback(progress_cb);
-    ds_set_log_callback(progress_cb);
-    append_log("Ready. Tap the button.");
+    ds_set_progress_callback(out_line);
+    ds_set_log_callback(out_line);
+    out_line("Ready. Tap the button.");
 }
 
 - (void)viewDidLayoutSubviews {
@@ -64,7 +41,7 @@ static void progress_cb(const char *msg) { append_log(msg); }
 - (void)run {
     if (self.running) return;
     self.running = YES;
-    append_log("Kernelcache start download / parse...");
+    out_line("Kernelcache start download / parse...");
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
@@ -72,23 +49,26 @@ static void progress_cb(const char *msg) { append_log(msg); }
 
         int rc = dlkerncache(kc.fileSystemRepresentation);
         if (rc != 0) {
-            append_log([[NSString stringWithFormat:@"Kernelcache 失败：%s", lastkernerror()] UTF8String]);
-            dispatch_async(dispatch_get_main_queue(), ^{ self.running = NO; });
+            char buf[256];
+            snprintf(buf, sizeof(buf), "Kernelcache failed: %s", lastkernerror());
+            out_line(buf);
+            self.running = NO;
             return;
         }
-
-        append_log("Kernelcache parsed ok");
+        out_line("Kernelcache parsed ok");
         xpf_offsets_init();
 
-        append_log("Start KRW init");
+        out_line("Start KRW init");
         int r2 = ds_run();
+        char buf[256];
         if (r2 != 0) {
-            append_log([[NSString stringWithFormat:@"KRW failed rc=%d", r2] UTF8String]);
+            snprintf(buf, sizeof(buf), "KRW failed rc=%d", r2);
         } else {
-            append_log([[NSString stringWithFormat:@"KRW init success base=0x%llx slide=0x%llx",
-                         ds_get_kernel_base(), ds_get_kernel_slide()] UTF8String]);
+            snprintf(buf, sizeof(buf), "KRW init success base=0x%llx slide=0x%llx",
+                     ds_get_kernel_base(), ds_get_kernel_slide());
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ self.running = NO; });
+        out_line(buf);
+        self.running = NO;
     });
 }
 
