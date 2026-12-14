@@ -397,6 +397,9 @@ typedef struct {
     int      worldHits;
     uint64_t pool, poolSlot;
     int      poolOk;
+    uint64_t cand[8];
+    int      candSc[8];
+    int      nCand;
 } yh_scanres;
 
 static void yh_scan_slots(uint64_t start, uint64_t end, yh_scanres *r, int *pages, int *fails)
@@ -423,6 +426,11 @@ static void yh_scan_slots(uint64_t start, uint64_t end, yh_scanres *r, int *page
                     r->worldScore = sc;
                     r->world = v;
                     r->worldSlot = p + o;
+                }
+                if (sc >= 2 && r->nCand < 8) {
+                    r->cand[r->nCand] = v;
+                    r->candSc[r->nCand] = sc;
+                    r->nCand++;
                 }
             }
         }
@@ -642,6 +650,27 @@ int yh_probe_target(const char *name) {
         log_write(b);
     } else {
         log_write("[名字池] 没找到（类名解不出，链路照走）\n");
+    }
+
+    if (r.worldScore < 10) {
+        // 名字池对上了，就按类名再挑一次：World 类的对象才是 UWorld
+        for (int i = 0; i < r.nCand; i++) {
+            uint64_t cls = 0;
+            char cbuf[64] = {0}, obuf[64] = {0};
+            const char *cn = "?";
+            if (cg_read(r.cand[i] + 0x10, &cls, 8) && cls) {
+                cn = yh_obj_name(cls, cbuf, sizeof(cbuf));
+            }
+            snprintf(b, sizeof(b), "[候选] %#llx 分 %d class=%s name=%s\n",
+                     (unsigned long long)r.cand[i], r.candSc[i], cn,
+                     yh_obj_name(r.cand[i], obuf, sizeof(obuf)));
+            log_write(b);
+            if (strstr(cn, "World") && r.worldScore < 10) {
+                r.world = r.cand[i];
+                r.worldSlot = 0;
+                r.worldScore = 5;
+            }
+        }
     }
 
     if (r.worldScore < 10) {

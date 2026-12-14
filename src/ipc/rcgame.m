@@ -79,7 +79,7 @@ bool cg_open_proc(uint64_t proc) {
     // 首个 >= 8MB 的段即主二进制 __TEXT（__PAGEZERO 与 dylib 都比它小）
     // 再用 Mach-O 头复核：magic + filetype=MH_EXECUTE + 首段是 __TEXT 且 vmaddr 就是本段起点
     __block uint64_t first = 0;
-    __block uint64_t cand[8];
+    uint64_t cand[8] = {0};
     __block int ncand = 0;
     __block int seen = 0;
     vm_map_iterate_entries(map, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
