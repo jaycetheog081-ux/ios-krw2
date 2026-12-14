@@ -264,8 +264,8 @@ int yh_probe_target(const char *name) {
         log_write(b);
     }
 
-    for (uint32_t o = 0; o < 0x100; o += 8) {
-        uint64_t v = ds_kread64(map + o);
+    for (uint32_t o = 0; o < 0x180; o += 8) {
+        uint64_t v = ds_kreadptr(map + o);
         if (v < 0xfffffff000000000ULL || v > 0xfffffffb00000000ULL) continue;
         uint64_t ttep = ds_kread64(v + 0x8);
         uint64_t l0 = ds_kread64(ttep);
