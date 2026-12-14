@@ -5,7 +5,7 @@
 @interface ViewController ()
 @property (nonatomic, strong) LogTextView *log;
 @property (nonatomic, strong) UIVisualEffectView *card;
-@property (nonatomic, strong) UISegmentedControl *targetSeg;
+@property (nonatomic, strong) UILabel *targetLabel;
 @property (nonatomic, strong) UIButton *kernelBtn;
 @property (nonatomic, strong) UIButton *startBtn;
 @property (nonatomic, assign) BOOL running;
@@ -54,10 +54,12 @@ static void out_line(const char *s) { log_write(s); }
     self.log.textContainerInset = UIEdgeInsetsMake(14, 12, 14, 12);
     [self.card.contentView addSubview:self.log];
 
-    self.targetSeg = [[UISegmentedControl alloc] initWithItems:@[ @"无畏契约", @"和平精英" ]];
-    self.targetSeg.selectedSegmentIndex = 0;
-    self.targetSeg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.06];
-    [self.view addSubview:self.targetSeg];
+    self.targetLabel = [[UILabel alloc] init];
+    self.targetLabel.text = @"目标 · 无畏契约";
+    self.targetLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1];
+    self.targetLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    self.targetLabel.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:self.targetLabel];
 
     self.kernelBtn = [self pillButton:@"初始化内核" action:@selector(run)];
     self.startBtn = [self pillButton:@"启动功能" action:@selector(startFeature)];
@@ -77,7 +79,7 @@ static void out_line(const char *s) { log_write(s); }
     self.card.frame = CGRectMake(margin, cardTop, w - margin * 2, cardBottom - cardTop);
     self.log.frame = self.card.contentView.bounds;
 
-    self.targetSeg.frame = CGRectMake(margin, cardBottom + 14, w - margin * 2, 36);
+    self.targetLabel.frame = CGRectMake(margin, cardBottom + 16, w - margin * 2, 24);
     self.kernelBtn.frame = CGRectMake(margin, cardBottom + 62, w - margin * 2, 56);
     self.startBtn.frame = CGRectMake(margin, cardBottom + 128, w - margin * 2, 56);
 }
