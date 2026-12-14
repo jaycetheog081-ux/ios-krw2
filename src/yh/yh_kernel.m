@@ -250,10 +250,19 @@ int yh_probe_target(const char *name) {
     log_write(b);
     if (!map) { log_write("[探测] vm_map 为空\n"); return -3; }
 
-    for (uint32_t o = 0; o < 0x60; o += 8) {
+    for (uint32_t o = 0; o < 0x100; o += 8) {
         uint64_t v = ds_kread64(map + o);
         if (!v) continue;
         snprintf(b, sizeof(b), "[探测] vm_map+%#04x = %#llx\n", o, v);
+        log_write(b);
+    }
+
+    for (uint32_t o = 0; o < 0x100; o += 8) {
+        uint64_t v = ds_kread64(map + o);
+        if (v < 0xfffffff000000000ULL || v > 0xfffffffb00000000ULL) continue;
+        uint64_t ttep = ds_kread64(v + 0x8);
+        uint64_t l0 = ds_kread64(ttep);
+        snprintf(b, sizeof(b), "[候选pmap] vm_map+%#04x -> %#llx  ttep=%#llx  l0[0]=%#llx\n", o, v, ttep, l0);
         log_write(b);
     }
     return 0;

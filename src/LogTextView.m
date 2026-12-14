@@ -62,7 +62,9 @@ static NSString *log_snapshot(void) {
     log_dirty = 0;
     NSMutableString *s = [[NSMutableString alloc] initWithCapacity:log_count * 80];
     for (int i = 0; i < log_count; i++) {
-        [s appendFormat:@"%s\n", log_buf[i]];
+        NSString *line = [NSString stringWithUTF8String:log_buf[i]];
+        if (!line) line = [[NSString alloc] initWithBytes:log_buf[i] length:strlen(log_buf[i]) encoding:NSISOLatin1StringEncoding];
+        if (line) [s appendFormat:@"%@\n", line];
     }
     pthread_mutex_unlock(&log_mutex);
     return s;
