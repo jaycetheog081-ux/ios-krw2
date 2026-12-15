@@ -603,6 +603,7 @@ int yh_probe_target(const char *name) {
     char b[320];
     extern bool g_RC_verbose;
     g_RC_verbose = false;   // 关掉每页一行的映射日志
+    cg_set_soft_scan();     // 扫描期间坏地址只当单次失败，不停用整条读通道
 
     if (!rwSocketPcb) { log_write("[探测] rwSocketPcb 为空，内核还没就绪\n"); return -1; }
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);

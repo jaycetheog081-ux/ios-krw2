@@ -30,6 +30,13 @@ static uint64_t g_slide = 0;
 static bool     g_open  = false;
 static bool     g_dead  = false;
 static int      g_fail  = 0;
+static bool     g_soft  = false;   // 扫描模式：坏地址只当这一次失败，不关整条通道
+
+void cg_set_soft_scan(void) {
+    g_soft = true;
+    g_dead = false;
+    g_fail = 0;
+}
 
 void cg_close(void);
 
@@ -146,6 +153,8 @@ bool cg_peek(uint64_t addr, void *out, uint64_t len) {
         g_fail = 0;
         return true;
     }
+    // 扫描模式：单次失败就返回 false，不累计、不停用
+    if (g_soft) return false;
     if (++g_fail >= 4) {
         g_dead = true;
         printf("[cg] 连续 4 次映射失败，本次运行停用读\n");
@@ -163,5 +172,6 @@ void cg_close(void) {
     g_open = false;
     g_dead = false;
     g_fail = 0;
+    g_soft = false;
     g_base = g_slide = 0;
 }

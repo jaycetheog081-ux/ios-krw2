@@ -21,6 +21,9 @@ bool     cg_read(uint64_t addr, void *out, uint64_t len);
 bool     cg_peek(uint64_t addr, void *out, uint64_t len);
 bool     cg_read8(uint64_t addr, uint64_t *out);
 
+// 扫描模式：单个地址读失败只当作失败，不累计停用整条读通道
+void     cg_set_soft_scan(void);
+
 // 列进程（内核 proc 链）
 void     cg_list_processes(const char *filter);
 
