@@ -146,6 +146,11 @@ struct VMObject vm_get_object(uint64_t map, uint64_t address)
  
     struct vm_map_entry entry = {0};
     kreadbuf(entryAddr, &entry, sizeof(struct vm_map_entry));
+
+    // submap 条目的 union 里不是压缩对象指针，解出来是垃圾地址，直接跳过
+    uint64_t raw_union = 0;
+    kreadbuf(entryAddr + 0x38, &raw_union, 8);
+    if (raw_union & 2ULL) return result;
  
     struct VmPackingParams params = {0};
     params.vmpp_base  = VM_MIN_KERNEL_ADDRESS;
@@ -155,6 +160,13 @@ struct VMObject vm_get_object(uint64_t map, uint64_t address)
  
     uint32_t vme_object = entry.vme_object_or_delta;
     uint64_t vmeObject = vm_unpack_pointer((uint64_t)vme_object, &params);
+    if (!is_kaddr_valid(vmeObject)) {
+        if (g_RC_verbose)
+            printf("[%s:%d] unpacked obj 0x%llx invalid (raw=%#x entry=0x%llx)\n",
+                   __FUNCTION__, __LINE__, (unsigned long long)vmeObject,
+                   vme_object, (unsigned long long)entryAddr);
+        return result;
+    }
  
     uint64_t vme_offset_raw = entry.vme_offset;
     uint64_t objectOffs = VME_OFFSET(vme_offset_raw);
@@ -196,7 +208,15 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
     }
  
     uint64_t shmemNamedEntry = task_get_ipc_port_kobject(task_self(), memoryObject);
+    if (!is_kaddr_valid(shmemNamedEntry)) {
+        mach_vm_deallocate(mach_task_self_, localAddr, roundedSize);
+        return shmem;
+    }
     uint64_t shmemVMCopyAddr = kread64(shmemNamedEntry + off_vm_named_entry_backing_copy);
+    if (!is_kaddr_valid(shmemVMCopyAddr)) {
+        mach_vm_deallocate(mach_task_self_, localAddr, roundedSize);
+        return shmem;
+    }
     uint64_t nextAddr        = kread64(shmemVMCopyAddr + off_vm_named_entry_size);
  
     // nextAddr 是内核地址，写之前先校验，免得写花内核结构（App 会当场消失）
@@ -229,6 +249,10 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
     uint64_t packedPointer = vm_pack_pointer(object->address, &params);
  
+    if (!is_kaddr_valid(object->address)) {
+        mach_vm_deallocate(mach_task_self_, localAddr, roundedSize);
+        return shmem;
+    }
     uint32_t refCount = kread32(object->address + off_vm_object_ref_count);
     refCount++;
     kwrite32(object->address + off_vm_object_ref_count, refCount);
@@ -278,6 +302,12 @@ struct VMShmem vm_map_remote_page(uint64_t vmMap, uint64_t address)
 
     // vm_create_shmem_with_object 按整个 vm_object 大小分配本地内存；
     // 落在巨型对象（大堆/共享缓存）里时等于一次几百 MB 的分配，App 会被 Jetsam 杀掉。
+    if (!is_kaddr_valid(vmObject.address)) {
+        if (g_RC_verbose)
+            printf("[%s:%d] vmObject.address 0x%llx invalid\n", __FUNCTION__, __LINE__,
+                   (unsigned long long)vmObject.address);
+        return shmem;
+    }
     uint64_t osize = kread64(vmObject.address + off_vm_object_vo_un1_vou_size);
     // 分配已经改成单页（见 vm_create_shmem_with_object 注释），
     // 这里不再按整个 object 大小做上限，否则游戏几百 MB 的 __TEXT 会被挡掉
