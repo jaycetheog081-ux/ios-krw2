@@ -474,16 +474,33 @@ int yh_probe_target(const char *name) {
     log_write(b);
     if (!self) { log_write("[探测] 自身进程链断开\n"); return -1; }
 
-    uint64_t p = self;
+    // 从自身进程沿 p_list 双向遍历：只往后走会漏掉排在自身前面的进程
     uint64_t target = 0;
     int n = 0;
-    while (p && n < 800) {
-        char cn[32] = {0};
-        ds_kreadbuf(p + off_proc_p_name, cn, 32);
-        if (cn[0] && strcasecmp(cn, name) == 0) { target = p; break; }
-        p = ds_kread64(p + off_proc_p_list_le_next);
-        n++;
+    int hit = 0;
+    for (int dir = 0; dir < 2 && !target; dir++) {
+        uint32_t off = (dir == 0) ? off_proc_p_list_le_next : off_proc_p_list_le_prev;
+        uint64_t p = (dir == 0) ? self : ds_kread64(self + off_proc_p_list_le_prev);
+        int seen = 0;
+        while (p && seen < 800) {
+            char cn[32] = {0};
+            ds_kreadbuf(p + off_proc_p_name, cn, 32);
+            if (seen < 60) {
+                // 失败时把前 60 条进程名打进日志，便于核对真实名称
+                snprintf(b, sizeof(b), "[ps%s] %s\n", dir ? "P" : "N", cn);
+                log_write(b);
+            }
+            if (cn[0] && (strcasecmp(cn, name) == 0 || strcasestr(cn, name))) {
+                target = p;
+                hit = 1;
+                break;
+            }
+            p = ds_kread64(p + off);
+            seen++;
+            n++;
+        }
     }
+    (void)hit;
     snprintf(b, sizeof(b), "[探测] 扫描 %d 个进程，目标=%#llx\n", n, target);
     log_write(b);
     if (!target) return -2;
