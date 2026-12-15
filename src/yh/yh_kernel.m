@@ -14,6 +14,7 @@
 #import "../kexploit/kexploit_opa334.h"
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
+#import "../kexploit/xpaci.h"
 #import "../ipc/rcgame.h"
 
 extern bool g_RC_verbose;
@@ -284,13 +285,26 @@ static int yh_in_text(uint64_t v)
     return v >= g_img_lo && v < g_img_hi;
 }
 
+// arm64e 的指针可能带 PAC 签名，比对 __TEXT 前先剥签名
+static uint64_t yh_norm_ptr(uint64_t v)
+{
+    return xpaci(v);
+}
+
+static int yh_in_text_pac(uint64_t v)
+{
+    if (yh_in_text(v)) return 1;
+    uint64_t a = xpaci(v);
+    return a != v && yh_in_text(a);
+}
+
 // 对象头：vtable 指回 __TEXT
 static int yh_obj_ok(uint64_t o)
 {
     uint64_t vt = 0;
     if (!yh_is_heap(o)) return 0;
     if (!cg_read(o, &vt, 8)) return 0;
-    return yh_in_text(vt);
+    return yh_in_text_pac(vt);
 }
 
 static float yhf(const void *p)
@@ -330,7 +344,7 @@ static int yh_world_check(uint64_t o, uint64_t *lvlOut)
     uint8_t lb[0xD0];
     if (!yh_obj_ok(o)) return 0;
     if (!cg_read(o + 0x10, &cls, 8) || !yh_is_heap(cls)) return 0;
-    if (!cg_read(cls, &vtb, 8) || !yh_in_text(vtb)) return 0;
+    if (!cg_read(cls, &vtb, 8) || !yh_in_text_pac(vtb)) return 0;
     if (!cg_read(o + 0x30, &lvl, 8) || !yh_obj_ok(lvl)) return 0;
     if (!cg_read(lvl, lb, sizeof(lb))) return 0;
     for (uint32_t i = 0x90; i + 8 <= sizeof(lb); i += 8) {
@@ -351,9 +365,87 @@ static int yh_objarray_check(uint64_t p, uint64_t *chunksOut)
     if (!cg_read(p + 0x10, &q, 8) || !yh_is_heap(q)) return 0;
     if (!cg_read(q, &chunk, 8) || !yh_is_heap(chunk)) return 0;
     if (!cg_read(chunk, &obj, 8) || !yh_is_heap(obj)) return 0;
-    if (!cg_read(obj, &vt, 8) || !yh_in_text(vt)) return 0;
+    if (!cg_read(obj, &vt, 8) || !yh_in_text_pac(vt)) return 0;
     if (chunksOut) *chunksOut = q;
     return 1;
+}
+
+// 校验地址 t 处的 TUObjectArray：+0x0 Objects、+0x14 NumElements
+static int yh_tuobj_info(uint64_t t, uint64_t *chunksOut, uint32_t *numOut)
+{
+    uint64_t chunks = 0;
+    uint32_t num = 0;
+    if (!t || !cg_read(t, &chunks, 8)) return 0;
+    chunks = yh_norm_ptr(chunks);
+    if (!yh_is_heap(chunks)) return 0;
+    if (!cg_read(t + 0x14, &num, 4) || num == 0 || num > 2000000) return 0;
+    if (chunksOut) *chunksOut = chunks;
+    if (numOut) *numOut = num;
+    return 1;
+}
+
+// TUObjectArray 结构体地址 t（+0x0 Objects，+0x14 NumElements）
+// 逐块扫对象，找通过 UWorld 结构自校验的对象（有上限，避免拖死）
+static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32_t *scannedOut)
+{
+    uint64_t chunks = 0;
+    uint32_t num = 0;
+    if (scannedOut) *scannedOut = 0;
+    if (!yh_tuobj_info(t, &chunks, &num)) return 0;
+
+    char lb[200];
+    snprintf(lb, sizeof(lb), "[对象数组] Objects=%#llx NumElements=%u\n",
+             (unsigned long long)chunks, num);
+    log_write(lb);
+
+    const uint32_t per = 0x10000;       // NumElementsPerChunk
+    const uint32_t batch = 256;
+    const uint64_t itemSize = 0x18;
+    const uint32_t maxScan = 65536;     // 上限，找到即停
+    uint8_t *items = malloc((size_t)batch * itemSize);
+    if (!items) return 0;
+
+    uint32_t scanned = 0;
+    uint64_t found = 0;
+    for (uint32_t c = 0; (uint64_t)c * per < num && scanned < maxScan; c++) {
+        uint64_t chunkPtr = 0;
+        if (!cg_read(chunks + (uint64_t)c * 8, &chunkPtr, 8)) break;
+        chunkPtr = yh_norm_ptr(chunkPtr);
+        if (!yh_is_heap(chunkPtr)) break;
+        uint32_t remain = num - c * per;
+        uint32_t cnt = remain < per ? remain : per;
+        for (uint32_t i = 0; i < cnt && scanned < maxScan; i += batch) {
+            uint32_t n = cnt - i < batch ? cnt - i : batch;
+            if (scanned + n > maxScan) n = maxScan - scanned;
+            if (!cg_read(chunkPtr + (uint64_t)i * itemSize, items, (uint64_t)n * itemSize)) break;
+            for (uint32_t j = 0; j < n; j++) {
+                uint64_t o = yle64(items + (size_t)j * itemSize);
+                if (!yh_is_heap(o)) {
+                    uint64_t ox = yh_norm_ptr(o);
+                    o = yh_is_heap(ox) ? ox : 0;
+                }
+                scanned++;
+                if (!o) continue;
+                // 便宜预筛：+0x30 必须是堆指针且它指向的 vtable 在 __TEXT
+                uint64_t lvl = 0, lvt = 0;
+                if (!cg_read(o + 0x30, &lvl, 8) || !yh_is_heap(lvl)) continue;
+                if (!cg_read(lvl, &lvt, 8) || !yh_in_text_pac(lvt)) continue;
+                if (yh_world_check(o, &lvl)) {
+                    found = o;
+                    if (lvlOut) *lvlOut = lvl;
+                    break;
+                }
+            }
+            if (found) break;
+        }
+        if (found) break;
+    }
+    free(items);
+    if (scannedOut) *scannedOut = scanned;
+    snprintf(lb, sizeof(lb), "[对象数组] 扫了 %u 个对象，命中=%#llx\n",
+             scanned, (unsigned long long)found);
+    log_write(lb);
+    return found;
 }
 
 // UEngine 里的 TArray<FWorldContext>，元素里第一段（0x0~0xD0）有 UWorld*
@@ -460,6 +552,8 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
 
 int yh_probe_target(const char *name) {
     char b[320];
+    extern bool g_RC_verbose;
+    g_RC_verbose = false;   // 关掉每页一行的映射日志
 
     if (!rwSocketPcb) { log_write("[探测] rwSocketPcb 为空，内核还没就绪\n"); return -1; }
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
@@ -567,6 +661,49 @@ int yh_probe_target(const char *name) {
         if (i == 0) uobjectarray = v;
         if (i == 1) engine = v;
         if (i == 2) worldOld = v;
+    }
+    // 诊断：UObjectArray 按两种布局验一下（多数是 1.26 把全局指针挪了）
+    uint64_t tuoaAddr = 0;      // 找到 TUObjectArray 结构体地址（+0 = Objects 指针）
+    {
+        uint64_t gaddr = base + (0x109a7b4c0ULL - 0x100000000ULL);
+        uint64_t chunks = 0;
+        uint32_t num = 0;
+        int fuObj = 0, tuObj = 0;
+        if (uobjectarray) {
+            fuObj = yh_objarray_check(uobjectarray, NULL);
+            tuObj = yh_tuobj_info(uobjectarray, &chunks, &num);
+        }
+        snprintf(b, sizeof(b), "[诊断] UObjectArray=%#llx fuobj_ok=%d tuobj_ok=%d\n",
+                 (unsigned long long)uobjectarray, fuObj, tuObj);
+        log_write(b);
+        if (tuObj) {
+            snprintf(b, sizeof(b), "[诊断] TUObjectArray 假设(值即指针): Objects=%#llx Num=%u\n",
+                     (unsigned long long)chunks, num);
+            log_write(b);
+            tuoaAddr = uobjectarray;
+        } else if (fuObj) {
+            uint64_t objs = 0; uint32_t n = 0;
+            if (cg_read(uobjectarray + 0x10, &objs, 8) && cg_read(uobjectarray + 0x24, &n, 4)) {
+                snprintf(b, sizeof(b), "[诊断] FUObjectArray 假设: Objects=%#llx Num=%u\n",
+                         (unsigned long long)objs, n);
+                log_write(b);
+            }
+            tuoaAddr = uobjectarray + 0x10;
+        } else {
+            // 或者全局处直接就是结构体（值读出来不像指针）
+            uint64_t c2 = 0; uint32_t n2 = 0;
+            if (yh_tuobj_info(gaddr, &c2, &n2)) {
+                snprintf(b, sizeof(b), "[诊断] 全局结构体 TUObjectArray: Objects=%#llx Num=%u\n",
+                         (unsigned long long)c2, n2);
+                log_write(b);
+                tuoaAddr = gaddr;
+            } else if (yh_tuobj_info(gaddr + 0x10, &c2, &n2)) {
+                snprintf(b, sizeof(b), "[诊断] 全局结构体 FUObjectArray: Objects=%#llx Num=%u\n",
+                         (unsigned long long)c2, n2);
+                log_write(b);
+                tuoaAddr = gaddr + 0x10;
+            }
+        }
     }
     (void)uobjectarray;
 
@@ -724,7 +861,15 @@ int yh_probe_target(const char *name) {
             log_write(b);
 
             uint64_t vtb = 0;
-            int isObj = cg_read(v, &vtb, 8) && vtb >= g_img_lo && vtb < g_img_hi;
+            int rdVt = cg_read(v, &vtb, 8);
+            uint64_t vtbx = rdVt ? xpaci(vtb) : 0;
+            int isObj = rdVt && yh_in_text_pac(vtb);
+            if (nHeap <= 5) {
+                snprintf(b, sizeof(b), "[诊断] 候选 %#llx: vt=%#llx xpaci=%#llx text=%d\n",
+                         (unsigned long long)v, (unsigned long long)vtb,
+                         (unsigned long long)vtbx, isObj);
+                log_write(b);
+            }
             if (isObj) {
                 nObj++;
                 if (yh_world_check(v, &level)) {
@@ -769,6 +914,20 @@ int yh_probe_target(const char *name) {
                         }
                     }
                 }
+            }
+        }
+
+        // 候选表没中，用 UObjectArray 按结构自校验找 World（不依赖写死偏移）
+        if (!world && tuoaAddr) {
+            uint64_t lvl2 = 0;
+            uint32_t scanned = 0;
+            uint64_t w2 = yh_world_from_tuobjectarray(tuoaAddr, &lvl2, &scanned);
+            if (w2) {
+                world = w2;
+                level = lvl2;
+                snprintf(b, sizeof(b), "[命中] UObjectArray 里找到 World=%#llx level=%#llx（扫了 %u 个）\n",
+                         (unsigned long long)world, (unsigned long long)level, scanned);
+                log_write(b);
             }
         }
 
