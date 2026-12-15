@@ -347,8 +347,9 @@ static int yh_world_check(uint64_t o, uint64_t *lvlOut)
     if (!cg_read(cls, &vtb, 8) || !yh_in_text_pac(vtb)) return 0;
     if (!cg_read(o + 0x30, &lvl, 8) || !yh_obj_ok(lvl)) return 0;
     if (!cg_read(lvl, lb, sizeof(lb))) return 0;
-    for (uint32_t i = 0x90; i + 8 <= sizeof(lb); i += 8) {
-        if (yle64(lb + i) == o) {          // ULevel 里回指 world 的只有 OwningWorld
+    // ULevel 里回指 world 的就是 OwningWorld（1.23 SDK 在 0xB8；整段搜，不写死位置）
+    for (uint32_t i = 0; i + 8 <= sizeof(lb); i += 8) {
+        if (yle64(lb + i) == o) {
             if (lvlOut) *lvlOut = lvl;
             return 1;
         }
@@ -445,6 +446,54 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
     snprintf(lb, sizeof(lb), "[对象数组] 扫了 %u 个对象，命中=%#llx\n",
              scanned, (unsigned long long)found);
     log_write(lb);
+    return found;
+}
+
+// 兜底：直接扫目标 __DATA 段里的全局指针，找通过 UWorld 结构自校验的对象
+static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
+{
+    if (!g_data_lo || !g_data_hi || g_data_hi <= g_data_lo) return 0;
+    uint64_t span = g_data_hi - g_data_lo;
+    uint32_t pages = (uint32_t)((span + YHPAGE - 1) / YHPAGE);
+    if (pages > 4000) pages = 4000;
+    uint8_t *pg = malloc((size_t)YHPAGE);
+    if (!pg) return 0;
+
+    uint64_t heapPtrs = 0, vtOk = 0, lvlOk = 0, wc = 0;
+    uint64_t found = 0;
+    for (uint32_t p = 0; p < pages && !found; p++) {
+        uint64_t addr = g_data_lo + (uint64_t)p * YHPAGE;
+        uint64_t len = g_data_hi - addr;
+        if (len > YHPAGE) len = YHPAGE;
+        if (!cg_read(addr, pg, len)) continue;
+        for (uint64_t off = 0; off + 8 <= len; off += 8) {
+            uint64_t v = yle64(pg + off);
+            if (!v || (v & 7)) continue;
+            if (!(v > g_img_hi && v < 0x1000000000ULL)) continue;
+            heapPtrs++;
+            uint64_t vt = 0;
+            if (!cg_read(v, &vt, 8) || !yh_in_text_pac(vt)) continue;
+            vtOk++;
+            uint64_t lvl = 0, lvt = 0;
+            if (!cg_read(v + 0x30, &lvl, 8) || !yh_is_heap(lvl)) continue;
+            if (!cg_read(lvl, &lvt, 8) || !yh_in_text_pac(lvt)) continue;
+            lvlOk++;
+            wc++;
+            if (yh_world_check(v, &lvl)) {
+                found = v;
+                if (lvlOut) *lvlOut = lvl;
+                if (slotOut) *slotOut = addr + off;
+                break;
+            }
+        }
+    }
+    char lb[240];
+    snprintf(lb, sizeof(lb), "[全局扫描] 页=%u 堆指针=%llu vt通过=%llu level通过=%llu world检查=%llu 命中=%#llx\n",
+             pages, (unsigned long long)heapPtrs, (unsigned long long)vtOk,
+             (unsigned long long)lvlOk, (unsigned long long)wc,
+             (unsigned long long)found);
+    log_write(lb);
+    free(pg);
     return found;
 }
 
@@ -706,6 +755,13 @@ int yh_probe_target(const char *name) {
         }
     }
     (void)uobjectarray;
+    {
+        uint64_t evt = 0;
+        int eok = engine ? (cg_read(engine, &evt, 8) && yh_in_text_pac(evt)) : 0;
+        snprintf(b, sizeof(b), "[诊断] Engine=%#llx obj_ok=%d vt=%#llx\n",
+                 (unsigned long long)engine, eok, (unsigned long long)evt);
+        log_write(b);
+    }
 
     // ---- World：先用旧偏移自校验，不行再从 UEngine 的 WorldContexts 取 ----
     uint64_t world = 0, level = 0;
@@ -927,6 +983,20 @@ int yh_probe_target(const char *name) {
                 level = lvl2;
                 snprintf(b, sizeof(b), "[命中] UObjectArray 里找到 World=%#llx level=%#llx（扫了 %u 个）\n",
                          (unsigned long long)world, (unsigned long long)level, scanned);
+                log_write(b);
+            }
+        }
+
+        // 最后兜底：扫 __DATA 段的全局指针
+        if (!world) {
+            uint64_t lv3 = 0, slot3 = 0;
+            uint64_t w3 = yh_world_from_dataseg(&lv3, &slot3);
+            if (w3) {
+                world = w3;
+                level = lv3;
+                snprintf(b, sizeof(b), "[命中] 全局扫描找到 World=%#llx level=%#llx 槽=%#llx（base+%#llx）\n",
+                         (unsigned long long)world, (unsigned long long)level,
+                         (unsigned long long)slot3, (unsigned long long)(slot3 - base));
                 log_write(b);
             }
         }
