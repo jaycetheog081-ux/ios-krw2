@@ -13,3 +13,4 @@
 
 void log_init(void);
 void log_write(const char *msg);
+void log_load_tail(int maxLines);

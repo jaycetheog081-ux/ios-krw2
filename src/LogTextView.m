@@ -17,11 +17,71 @@ static char            log_buf[LOG_MAX_LINES][LOG_LINE_SIZE];
 static int             log_count = 0;
 static int             log_dirty = 0;
 static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+static FILE           *g_log_fp = NULL;
+static char            g_log_path[1024] = {0};
+
+static void log_append_line_locked(const char *line) {
+    if (log_count >= LOG_MAX_LINES) {
+        memmove(log_buf[0], log_buf[LOG_MAX_LINES - LOG_TRIM_TO], LOG_TRIM_TO * LOG_LINE_SIZE);
+        log_count = LOG_TRIM_TO;
+    }
+    strlcpy(log_buf[log_count], line, LOG_LINE_SIZE);
+    log_count++;
+    log_dirty = 1;
+}
 
 void log_init(void) {
     pthread_mutex_lock(&log_mutex);
     log_count = 0;
     log_dirty = 0;
+    if (!g_log_fp) {
+        NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (!doc.length) doc = NSTemporaryDirectory();
+        NSString *p = [doc stringByAppendingPathComponent:@"probe.log"];
+        strlcpy(g_log_path, p.fileSystemRepresentation, sizeof(g_log_path));
+        g_log_fp = fopen(g_log_path, "a");
+    }
+    pthread_mutex_unlock(&log_mutex);
+}
+
+// 上次会话写到崩溃点的日志读回界面（最多 maxLines 行）
+void log_load_tail(int maxLines) {
+    pthread_mutex_lock(&log_mutex);
+    if (g_log_path[0]) {
+        FILE *f = fopen(g_log_path, "r");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            long start = sz > 131072 ? sz - 131072 : 0;
+            fseek(f, start, SEEK_SET);
+            long n = sz - start;
+            char *buf = (char *)malloc((size_t)n + 1);
+            if (buf) {
+                size_t rd = fread(buf, 1, (size_t)n, f);
+                buf[rd] = '\0';
+                // 从尾部往前数 maxLines 个换行
+                int lines = 0;
+                long i = (long)rd - 1;
+                for (; i >= 0; i--) {
+                    if (buf[i] == '\n') {
+                        lines++;
+                        if (lines >= maxLines) { i++; break; }
+                    }
+                }
+                if (i < 0) i = 0;
+                char *p = buf + i;
+                while (*p) {
+                    char *nl = strchr(p, '\n');
+                    if (nl) *nl = '\0';
+                    if (p[0]) log_append_line_locked(p);
+                    if (!nl) break;
+                    p = nl + 1;
+                }
+                free(buf);
+            }
+            fclose(f);
+        }
+    }
     pthread_mutex_unlock(&log_mutex);
 }
 
@@ -33,14 +93,12 @@ void log_write(const char *msg) {
     while (*msg) {
         if (*msg == '\n') {
             line_buf[line_pos] = '\0';
-            
-            if (log_count >= LOG_MAX_LINES) {
-                memmove(log_buf[0], log_buf[LOG_MAX_LINES - LOG_TRIM_TO], LOG_TRIM_TO * LOG_LINE_SIZE);
-                log_count = LOG_TRIM_TO;
+            log_append_line_locked(line_buf);
+            if (g_log_fp) {
+                fwrite(line_buf, 1, (size_t)line_pos, g_log_fp);
+                fputc('\n', g_log_fp);
+                fflush(g_log_fp);
             }
-            strlcpy(log_buf[log_count], line_buf, LOG_LINE_SIZE);
-            log_count++;
-            log_dirty = 1;
             line_pos = 0;
         } else {
             if (line_pos < LOG_LINE_SIZE - 1) {

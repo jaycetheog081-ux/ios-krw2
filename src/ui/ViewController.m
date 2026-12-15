@@ -36,6 +36,8 @@ static void out_line(const char *s) {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
     log_init();
+    log_load_tail(70);
+    log_write("\n---- 新会话 ----\n");
 
     CAGradientLayer *bg = [CAGradientLayer layer];
     bg.colors = @[ (id)[UIColor colorWithWhite:0.07 alpha:1].CGColor,

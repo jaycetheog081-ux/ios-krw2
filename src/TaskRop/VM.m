@@ -89,23 +89,8 @@ static uint64_t vm_map_find_entry_linear(uint64_t vm_map_ptr, uint64_t address)
 uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
 {
     if (!vm_map_ptr || !address) return 0;
-    if (!is_kaddr_valid(vm_map_ptr)) return vm_map_find_entry_linear(vm_map_ptr, address);
-
-    uint64_t node = kread_ptr(vm_map_ptr + 0x38);
-    int guard = 0;
-    while (node && guard++ < 0xD3F) {
-        if (!is_kaddr_valid(node)) break;
-        uint64_t range[2] = {0, 0};
-        kreadbuf(node - 0x10, range, sizeof(range));
-        if (address < range[0]) {
-            node = kread_ptr(node);
-        } else if (address >= range[1]) {
-            node = kread_ptr(node + 8);
-        } else {
-            return node - 0x20;
-        }
-    }
-    // 树里有空洞或布局不对时，退回线性遍历，行为不变
+    // 线性遍历在 17.6.1 上验证过能稳定读 SpringBoard；
+    // 树遍历（vm_map+0x38）返回过非法 entry，会让后续 kwrite_zone_element 写坏内核把 App 顶掉。
     return vm_map_find_entry_linear(vm_map_ptr, address);
 }
 
