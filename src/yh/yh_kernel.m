@@ -461,6 +461,7 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
 int yh_probe_target(const char *name) {
     char b[320];
 
+    if (!rwSocketPcb) { log_write("[探测] rwSocketPcb 为空，内核还没就绪\n"); return -1; }
     uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
     if (!soc) soc = ds_kread64(rwSocketPcb + 0x28);
     if (!soc) soc = ds_kread64(rwSocketPcb + 0x38);

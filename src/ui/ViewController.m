@@ -98,6 +98,10 @@ static void out_line(const char *s) {
         out_line("内核还没初始化，先点上面的按钮");
         return;
     }
+    if (self.running) {
+        out_line("内核正在初始化，等 KRW ready 再点");
+        return;
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int rc = yh_probe_target("codev");
         char b[96];
@@ -109,9 +113,21 @@ static void out_line(const char *s) {
 - (void)run {
     if (self.running) return;
     self.running = YES;
+    self.startBtn.enabled = NO;
+    self.startBtn.alpha = 0.45;
     out_line("开始加载内核缓存…");
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (ds_is_ready()) {
+            out_line("内核已初始化，直接点启动功能即可");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.startBtn.enabled = YES;
+                self.startBtn.alpha = 1.0;
+                self.running = NO;
+            });
+            return;
+        }
+
         NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
         NSString *kc = [doc stringByAppendingPathComponent:@"kernelcache"];
 
@@ -120,7 +136,9 @@ static void out_line(const char *s) {
         if (rc != 0) {
             snprintf(buf, sizeof(buf), "Kernelcache failed: %s", lastkernerror());
             out_line(buf);
-            self.running = NO;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.running = NO;
+            });
             return;
         }
         out_line("内核缓存就绪");
