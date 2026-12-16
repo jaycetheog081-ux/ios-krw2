@@ -1165,6 +1165,46 @@ int yh_probe_target(const char *name) {
              (unsigned long long)world, (unsigned long long)level);
     log_write(b);
 
+    // ---- 诊断：dump World / Level / NetDriver 头部，方便对照 1.26 的结构 ----
+    {
+        uint64_t buf[32] = {0};
+        if (cg_read(world, buf, sizeof(buf))) {
+            for (int i = 0; i < 32; i += 4) {
+                snprintf(b, sizeof(b), "[Wd] +%02x: %#llx %#llx %#llx %#llx\n", i * 8,
+                         (unsigned long long)buf[i], (unsigned long long)buf[i + 1],
+                         (unsigned long long)buf[i + 2], (unsigned long long)buf[i + 3]);
+                log_write(b);
+            }
+        }
+        if (cg_read(level, buf, sizeof(buf))) {
+            for (int i = 0; i < 32; i += 4) {
+                snprintf(b, sizeof(b), "[Ld] +%02x: %#llx %#llx %#llx %#llx\n", i * 8,
+                         (unsigned long long)buf[i], (unsigned long long)buf[i + 1],
+                         (unsigned long long)buf[i + 2], (unsigned long long)buf[i + 3]);
+                log_write(b);
+            }
+        }
+        uint64_t nd0 = 0;
+        if (cg_read(world + 0x38, &nd0, 8) && nd0) {
+            uint64_t nvt = 0;
+            int nok = cg_read(nd0, &nvt, 8) && yh_in_text_pac(nvt);
+            snprintf(b, sizeof(b), "[Nd] ptr=%#llx vt=%#llx obj_ok=%d\n",
+                     (unsigned long long)nd0, (unsigned long long)nvt, nok);
+            log_write(b);
+            if (nok) {
+                uint64_t nb[8] = {0};
+                if (cg_read(nd0, nb, sizeof(nb))) {
+                    snprintf(b, sizeof(b), "[Nd] +00: %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n",
+                             (unsigned long long)nb[0], (unsigned long long)nb[1],
+                             (unsigned long long)nb[2], (unsigned long long)nb[3],
+                             (unsigned long long)nb[4], (unsigned long long)nb[5],
+                             (unsigned long long)nb[6], (unsigned long long)nb[7]);
+                    log_write(b);
+                }
+            }
+        }
+    }
+
     // ---- Actors ----
     uint32_t actOff = 0, actCnt = 0;
     uint64_t actPtr = 0;
@@ -1176,8 +1216,8 @@ int yh_probe_target(const char *name) {
         log_write(b);
     }
     if (!actMode) {
-        // 1.25 SDK: UWorld::WorldActorsArray = 0x98, Count = 0xA0
-        for (uint32_t o = 0x80; o <= 0xD0; o += 8) {
+        // 1.25 SDK: UWorld::WorldActorsArray = 0x98, Count = 0xA0；范围放宽到 0x200
+        for (uint32_t o = 0x80; o <= 0x200; o += 8) {
             uint64_t arr = 0; uint32_t cnt = 0;
             if (yh_obj_array_header(world + o, &arr, &cnt)) {
                 actOff = o; actPtr = arr; actCnt = cnt; actMode = 1;
@@ -1204,13 +1244,26 @@ int yh_probe_target(const char *name) {
                     break;
                 }
             }
+            if (!actMode) {
+                // 也可能是直接对象指针数组
+                for (uint32_t o = 0; o < 0x800; o += 8) {
+                    uint64_t arr = 0; uint32_t cnt = 0;
+                    if (yh_obj_array_header(nd + o, &arr, &cnt)) {
+                        actOff = o; actPtr = arr; actCnt = cnt; actMode = 1;
+                        snprintf(b, sizeof(b), "[世界] NetDriver+%#x 直接对象数组 ptr=%#llx count=%u\n",
+                                 actOff, (unsigned long long)actPtr, actCnt);
+                        log_write(b);
+                        break;
+                    }
+                }
+            }
         } else {
             snprintf(b, sizeof(b), "[世界] World+0x38 不是 NetDriver（%#llx）\n", (unsigned long long)nd);
             log_write(b);
         }
     }
     if (!actMode) {
-        log_write("[世界] 没找到 Actors（level 0x28~0xB0 / world 0x80~0xD0 / NetDriver 0~0x800 都试过）\n");
+        log_write("[世界] 没找到 Actors（level 0x28~0xB0 / world 0x80~0x200 / NetDriver 两种数组 0~0x800 都试过）\n");
         return 0;
     }
 
