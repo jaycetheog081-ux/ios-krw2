@@ -424,6 +424,7 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
     uint64_t found = 0;
     uint64_t nVt = 0, nLvl = 0, nWc = 0;
     int sample = 0;
+    int hits = 0;
     for (uint32_t c = 0; (uint64_t)c * per < num && scanned < maxScan; c++) {
         uint64_t chunkPtr = 0;
         if (!cg_read(chunks + (uint64_t)c * 8, &chunkPtr, 8)) break;
@@ -466,14 +467,17 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
                 nLvl++;
                 nWc++;
                 if (yh_world_check(o, &lvl)) {
-                    found = o;
-                    if (lvlOut) *lvlOut = lvl;
-                    break;
+                    hits++;
+                    snprintf(lb, sizeof(lb), "[World候选] #%d o=%#llx lvl=%#llx\n",
+                             hits, (unsigned long long)o, (unsigned long long)lvl);
+                    log_write(lb);
+                    if (!found) { found = o; if (lvlOut) *lvlOut = lvl; }
+                    if (hits >= 12) break;
                 }
             }
-            if (found) break;
+            if (hits >= 12) break;
         }
-        if (found) break;
+        if (hits >= 12) break;
     }
     free(items);
     if (scannedOut) *scannedOut = scanned;
@@ -1177,6 +1181,26 @@ int yh_probe_target(const char *name) {
                          (unsigned long long)buf[i], (unsigned long long)buf[i + 1],
                          (unsigned long long)buf[i + 2], (unsigned long long)buf[i + 3]);
                 log_write(b);
+            }
+        }
+        // 0x100 ~ 0x200：World 的 GameState(1.25 SDK +0x1C0) 等字段在这里
+        {
+            uint64_t w2[32] = {0};
+            if (cg_read(world + 0x100, w2, sizeof(w2))) {
+                for (int i = 0; i < 32; i += 4) {
+                    snprintf(b, sizeof(b), "[Wd2] +%03x: %#llx %#llx %#llx %#llx\n", 0x100 + i * 8,
+                             (unsigned long long)w2[i], (unsigned long long)w2[i + 1],
+                             (unsigned long long)w2[i + 2], (unsigned long long)w2[i + 3]);
+                    log_write(b);
+                }
+            }
+            if (cg_read(level + 0x100, w2, sizeof(w2))) {
+                for (int i = 0; i < 32; i += 4) {
+                    snprintf(b, sizeof(b), "[Ld2] +%03x: %#llx %#llx %#llx %#llx\n", 0x100 + i * 8,
+                             (unsigned long long)w2[i], (unsigned long long)w2[i + 1],
+                             (unsigned long long)w2[i + 2], (unsigned long long)w2[i + 3]);
+                    log_write(b);
+                }
             }
         }
         uint64_t nd0 = 0;
