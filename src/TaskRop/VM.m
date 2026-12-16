@@ -106,8 +106,8 @@ static void vm_map_cache_build(uint64_t vm_map_ptr) {
     g_vc_e = malloc(sizeof(uint64_t) * VM_CACHE_MAX);
     g_vc_ent = malloc(sizeof(uint64_t) * VM_CACHE_MAX);
     if (!g_vc_s || !g_vc_e || !g_vc_ent) { vm_map_cache_clear(); return; }
-    int n = 0;
-    int overflow = 0;
+    __block int n = 0;
+    __block int overflow = 0;
     vm_map_iterate_entries(vm_map_ptr, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
         if (n >= VM_CACHE_MAX) { overflow = 1; *stop = YES; return; }
         g_vc_s[n] = start; g_vc_e[n] = end; g_vc_ent[n] = entry; n++;
