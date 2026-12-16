@@ -292,7 +292,10 @@ static int yh_heap_norm(uint64_t v, uint64_t *out)
 
 static int yh_in_text(uint64_t v)
 {
-    return v >= g_img_lo && v < g_img_hi;
+    // 1.26 的 C++ vtable 落在 __DATA __const（比如 0x10bef3dc8），不在 __TEXT，
+    // 所以合法镜像地址范围按 [__TEXT 起点, __DATA 末尾) 算
+    uint64_t hi = g_data_hi ? g_data_hi : g_img_hi;
+    return v >= g_img_lo && v < hi;
 }
 
 // arm64e 的指针可能带 PAC 签名，比对 __TEXT 前先剥签名
@@ -419,6 +422,8 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
 
     uint32_t scanned = 0;
     uint64_t found = 0;
+    uint64_t nVt = 0, nLvl = 0, nWc = 0;
+    int sample = 0;
     for (uint32_t c = 0; (uint64_t)c * per < num && scanned < maxScan; c++) {
         uint64_t chunkPtr = 0;
         if (!cg_read(chunks + (uint64_t)c * 8, &chunkPtr, 8)) break;
@@ -438,10 +443,28 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
                 }
                 scanned++;
                 if (!o) continue;
-                // 便宜预筛：+0x30 必须是堆指针且它指向的 vtable 在 __TEXT
+                // 对象首 8 字节是 vtable（1.26 落在 __DATA __const，yh_in_text 现在覆盖镜像全区）
+                uint64_t ovt = 0;
+                if (!cg_read(o, &ovt, 8) || !yh_in_text_pac(ovt)) continue;
+                nVt++;
+                if (sample < 5) {
+                    sample++;
+                    uint64_t f10 = 0, f18 = 0, f20 = 0, f30 = 0;
+                    cg_read(o + 0x10, &f10, 8);
+                    cg_read(o + 0x18, &f18, 8);
+                    cg_read(o + 0x20, &f20, 8);
+                    cg_read(o + 0x30, &f30, 8);
+                    snprintf(lb, sizeof(lb), "[对象样本] o=%#llx vt=%#llx +10=%#llx +18=%#llx +20=%#llx +30=%#llx\n",
+                             (unsigned long long)o, (unsigned long long)ovt,
+                             (unsigned long long)f10, (unsigned long long)f18,
+                             (unsigned long long)f20, (unsigned long long)f30);
+                    log_write(lb);
+                }
                 uint64_t lvl = 0, lvt = 0;
                 if (!cg_read(o + 0x30, &lvl, 8) || !yh_heap_norm(lvl, &lvl)) continue;
                 if (!cg_read(lvl, &lvt, 8) || !yh_in_text_pac(lvt)) continue;
+                nLvl++;
+                nWc++;
                 if (yh_world_check(o, &lvl)) {
                     found = o;
                     if (lvlOut) *lvlOut = lvl;
@@ -454,8 +477,9 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
     }
     free(items);
     if (scannedOut) *scannedOut = scanned;
-    snprintf(lb, sizeof(lb), "[对象数组] 扫了 %u 个对象，命中=%#llx\n",
-             scanned, (unsigned long long)found);
+    snprintf(lb, sizeof(lb), "[对象数组] 扫了 %u 个对象 vt通过=%llu level通过=%llu world检查=%llu 命中=%#llx\n",
+             scanned, (unsigned long long)nVt, (unsigned long long)nLvl,
+             (unsigned long long)nWc, (unsigned long long)found);
     log_write(lb);
     return found;
 }
