@@ -645,6 +645,51 @@ static uint64_t yh_wctx_for_world(uint64_t engine, uint64_t world, uint64_t *wct
     return 0;
 }
 
+// TArray<AActor*> 头部检验：{ptr, cnt(4), cap(4)}，并确认前几个元素是 UObject
+static int yh_obj_array_header(uint64_t addr, uint64_t *arrOut, uint32_t *cntOut)
+{
+    uint64_t arr = 0;
+    uint32_t cnt = 0, cap = 0;
+    if (!cg_read(addr, &arr, 8)) return 0;
+    if (!cg_read(addr + 8, &cnt, 4)) return 0;
+    if (!cg_read(addr + 12, &cap, 4)) return 0;
+    if (!yh_is_heap(arr) || cnt < 2 || cnt > 4096) return 0;
+    if (!(cap >= cnt && cap <= 0x100000)) return 0;
+    uint64_t h[4] = {0};
+    uint32_t n = cnt < 4 ? cnt : 4;
+    if (!cg_read(arr, h, (uint64_t)n * 8)) return 0;
+    int good = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (h[i] && yh_obj_ok(h[i])) good++;
+    }
+    if (good < 2) return 0;
+    if (arrOut) *arrOut = arr;
+    if (cntOut) *cntOut = cnt;
+    return 1;
+}
+
+// 1.25 SDK 的 NetDriver->ActorsArray：元素是 0x10 字节条目，条目首 qword 是指针 entry，
+// actor = *(entry + 0x48)
+static int yh_actor_entry_header(uint64_t addr, uint64_t *arrOut, uint32_t *cntOut)
+{
+    uint64_t arr = 0;
+    uint32_t cnt = 0;
+    if (!cg_read(addr, &arr, 8) || !yh_is_heap(arr)) return 0;
+    if (!cg_read(addr + 8, &cnt, 4) || cnt < 2 || cnt > 4096) return 0;
+    int good = 0;
+    int probe = cnt < 4 ? cnt : 4;
+    for (int i = 0; i < probe; i++) {
+        uint64_t e = 0, act = 0;
+        if (!cg_read(arr + (uint64_t)i * 0x10, &e, 8) || !yh_is_heap(e)) continue;
+        if (!cg_read(e + 0x48, &act, 8) || !yh_obj_ok(act)) continue;
+        good++;
+    }
+    if (good < 2) return 0;
+    if (arrOut) *arrOut = arr;
+    if (cntOut) *cntOut = cnt;
+    return 1;
+}
+
 // ULevel::Actors 在 SDK 里被并进 Pad_0x28[0x90]，按 TArray 特征从 0x28 往后试
 static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outPtr, uint32_t *outCnt)
 {
@@ -1123,22 +1168,73 @@ int yh_probe_target(const char *name) {
     // ---- Actors ----
     uint32_t actOff = 0, actCnt = 0;
     uint64_t actPtr = 0;
-    if (!yh_actors_from_level(level, &actOff, &actPtr, &actCnt)) {
-        log_write("[世界] ULevel 里没找到 Actors（0x28~0xB0 试过）\n");
+    int actMode = 0;    // 1 = 直接对象指针数组；2 = NetDriver 条目数组（stride 0x10，actor 在 entry+0x48）
+    if (yh_actors_from_level(level, &actOff, &actPtr, &actCnt)) {
+        actMode = 1;
+        snprintf(b, sizeof(b), "[世界] Actors level+%#x ptr=%#llx count=%u\n",
+                 actOff, (unsigned long long)actPtr, actCnt);
+        log_write(b);
+    }
+    if (!actMode) {
+        // 1.25 SDK: UWorld::WorldActorsArray = 0x98, Count = 0xA0
+        for (uint32_t o = 0x80; o <= 0xD0; o += 8) {
+            uint64_t arr = 0; uint32_t cnt = 0;
+            if (yh_obj_array_header(world + o, &arr, &cnt)) {
+                actOff = o; actPtr = arr; actCnt = cnt; actMode = 1;
+                snprintf(b, sizeof(b), "[世界] World+%#x 直接对象数组 ptr=%#llx count=%u\n",
+                         actOff, (unsigned long long)actPtr, actCnt);
+                log_write(b);
+                break;
+            }
+        }
+    }
+    if (!actMode) {
+        uint64_t nd = 0;
+        int ndok = cg_read(world + 0x38, &nd, 8) && yh_heap_norm(nd, &nd);
+        if (ndok) {
+            snprintf(b, sizeof(b), "[世界] NetDriver=%#llx\n", (unsigned long long)nd);
+            log_write(b);
+            for (uint32_t o = 0; o < 0x800; o += 8) {
+                uint64_t arr = 0; uint32_t cnt = 0;
+                if (yh_actor_entry_header(nd + o, &arr, &cnt)) {
+                    actOff = o; actPtr = arr; actCnt = cnt; actMode = 2;
+                    snprintf(b, sizeof(b), "[世界] NetDriver+%#x 条目数组 ptr=%#llx count=%u\n",
+                             actOff, (unsigned long long)actPtr, actCnt);
+                    log_write(b);
+                    break;
+                }
+            }
+        } else {
+            snprintf(b, sizeof(b), "[世界] World+0x38 不是 NetDriver（%#llx）\n", (unsigned long long)nd);
+            log_write(b);
+        }
+    }
+    if (!actMode) {
+        log_write("[世界] 没找到 Actors（level 0x28~0xB0 / world 0x80~0xD0 / NetDriver 0~0x800 都试过）\n");
         return 0;
     }
-    snprintf(b, sizeof(b), "[世界] Actors level+%#x ptr=%#llx count=%u\n",
-             actOff, (unsigned long long)actPtr, actCnt);
-    log_write(b);
 
     uint32_t limit = actCnt;
     if (limit > 400) limit = 400;
     uint64_t *actors = calloc(limit, sizeof(uint64_t));
     if (!actors) return 0;
-    if (!cg_read(actPtr, actors, (uint64_t)limit * 8)) {
-        log_write("[世界] 读 Actors 数组失败\n");
-        free(actors);
-        return 0;
+    if (actMode == 1) {
+        if (!cg_read(actPtr, actors, (uint64_t)limit * 8)) {
+            log_write("[世界] 读 Actors 数组失败\n");
+            free(actors);
+            return 0;
+        }
+    } else {
+        uint32_t ok = 0;
+        for (uint32_t i = 0; i < limit; i++) {
+            uint64_t e = 0, act = 0;
+            if (!cg_read(actPtr + (uint64_t)i * 0x10, &e, 8) || !yh_is_heap(e)) continue;
+            if (!cg_read(e + 0x48, &act, 8) || !yh_obj_ok(act)) continue;
+            actors[i] = act;
+            ok++;
+        }
+        snprintf(b, sizeof(b), "[世界] 从条目数组解出 %u 个 actor\n", ok);
+        log_write(b);
     }
 
     // ---- 相机：WorldContext -> GameInstance -> LocalPlayers -> PC -> PCM（全是 SDK 结构偏移）----
