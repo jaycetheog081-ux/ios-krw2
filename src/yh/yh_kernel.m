@@ -654,7 +654,7 @@ static int yh_obj_array_header(uint64_t addr, uint64_t *arrOut, uint32_t *cntOut
     if (!cg_read(addr + 8, &cnt, 4)) return 0;
     if (!cg_read(addr + 12, &cap, 4)) return 0;
     if (!yh_is_heap(arr) || cnt < 2 || cnt > 4096) return 0;
-    if (!(cap >= cnt && cap <= 0x100000)) return 0;
+    (void)cap;   // 1.25 SDK 的 ActorsArray 头部只确认 ptr+count，容量字段不保证
     uint64_t h[4] = {0};
     uint32_t n = cnt < 4 ? cnt : 4;
     if (!cg_read(arr, h, (uint64_t)n * 8)) return 0;
@@ -693,19 +693,14 @@ static int yh_actor_entry_header(uint64_t addr, uint64_t *arrOut, uint32_t *cntO
 // ULevel::Actors 在 SDK 里被并进 Pad_0x28[0x90]，按 TArray 特征从 0x28 往后试
 static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outPtr, uint32_t *outCnt)
 {
-    static const uint32_t offs[] = {
-        0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x58, 0x60,
-        0x68, 0x70, 0x78, 0x80, 0x88, 0x90, 0x98, 0xA0, 0xA8, 0xB0,
-    };
-    for (size_t k = 0; k < sizeof(offs) / sizeof(offs[0]); k++) {
-        uint32_t o = offs[k];
+    for (uint32_t o = 0x28; o <= 0x600; o += 8) {
         uint64_t ptr = 0;
         uint32_t cnt = 0, cap = 0;
         uint64_t head[8] = {0};
         if (!cg_read(level + o, &ptr, 8)) continue;
         if (!cg_read(level + o + 8, &cnt, 4)) continue;
         if (!cg_read(level + o + 12, &cap, 4)) continue;
-        if (!yh_is_heap(ptr) || cnt == 0 || cnt > 20000 || cap < cnt || cap > 0x40000) continue;
+        if (!yh_is_heap(ptr) || cnt == 0 || cnt > 4096) continue;
         uint32_t probe = cnt < 8 ? cnt : 8;
         if (!cg_read(ptr, head, (uint64_t)probe * 8)) continue;
         int good = 0;
@@ -1217,7 +1212,7 @@ int yh_probe_target(const char *name) {
     }
     if (!actMode) {
         // 1.25 SDK: UWorld::WorldActorsArray = 0x98, Count = 0xA0；范围放宽到 0x200
-        for (uint32_t o = 0x80; o <= 0x200; o += 8) {
+        for (uint32_t o = 0x28; o <= 0x900; o += 8) {
             uint64_t arr = 0; uint32_t cnt = 0;
             if (yh_obj_array_header(world + o, &arr, &cnt)) {
                 actOff = o; actPtr = arr; actCnt = cnt; actMode = 1;
@@ -1234,7 +1229,7 @@ int yh_probe_target(const char *name) {
         if (ndok) {
             snprintf(b, sizeof(b), "[世界] NetDriver=%#llx\n", (unsigned long long)nd);
             log_write(b);
-            for (uint32_t o = 0; o < 0x800; o += 8) {
+            for (uint32_t o = 0; o < 0x1000; o += 8) {
                 uint64_t arr = 0; uint32_t cnt = 0;
                 if (yh_actor_entry_header(nd + o, &arr, &cnt)) {
                     actOff = o; actPtr = arr; actCnt = cnt; actMode = 2;
@@ -1246,7 +1241,7 @@ int yh_probe_target(const char *name) {
             }
             if (!actMode) {
                 // 也可能是直接对象指针数组
-                for (uint32_t o = 0; o < 0x800; o += 8) {
+                for (uint32_t o = 0; o < 0x1000; o += 8) {
                     uint64_t arr = 0; uint32_t cnt = 0;
                     if (yh_obj_array_header(nd + o, &arr, &cnt)) {
                         actOff = o; actPtr = arr; actCnt = cnt; actMode = 1;
@@ -1263,7 +1258,7 @@ int yh_probe_target(const char *name) {
         }
     }
     if (!actMode) {
-        log_write("[世界] 没找到 Actors（level 0x28~0xB0 / world 0x80~0x200 / NetDriver 两种数组 0~0x800 都试过）\n");
+        log_write("[世界] 没找到 Actors（level 0x28~0x600 / world 0x28~0x900 / NetDriver 两种数组 0~0x1000 都试过）\n");
         return 0;
     }
 
