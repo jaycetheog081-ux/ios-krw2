@@ -249,8 +249,12 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
 {
     struct VMShmem shmem = {0};
     
-    // 每次只读一页，就只分配一页：不再按整个 vm_object 大小要么几百 MB
-    uint64_t roundedSize = PAGE_SIZE;
+    // 必须按整个 vm_object 的大小建 memory entry，mach_vm_map 的 offset 才能定位到目标页。
+    // 之前改成只分配 1 页 + mach_vm_map offset=0，结果读哪个地址都返回对象第 0 页。
+    uint64_t objSize = kread64(object->address + off_vm_object_vo_un1_vou_size);
+    objSize = mach_vm_round_page(objSize);
+    if (objSize < PAGE_SIZE) objSize = PAGE_SIZE;
+    uint64_t roundedSize = objSize;
  
     mach_vm_address_t localAddr = 0;
     kern_return_t ret = mach_vm_allocate(mach_task_self_, &localAddr, roundedSize, VM_FLAGS_ANYWHERE);
@@ -322,7 +326,8 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
     
     entry.vme_object_or_delta = (uint32_t)packedPointer;
     // vme_offset 存的是 object 内的页号；这里要的是目标页在 object 里的页号
-    entry.vme_offset = (uint32_t)(object->entryOffset >> 12);
+    // 照上游 darksword 的写法：vme_offset 写 objectOffs（字节），页内定位靠下面 mach_vm_map 的 offset
+    entry.vme_offset = object->objectOffset;
  
     kwrite_zone_element(nextAddr, &entry, sizeof(struct vm_map_entry));
  
@@ -332,7 +337,7 @@ struct VMShmem vm_create_shmem_with_object(struct VMObject *object)
  
     ret = mach_vm_map(mach_task_self_, &mappedAddr, PAGE_SIZE, 0,
                        VM_FLAGS_ANYWHERE, memoryObject,
-                       (memory_object_offset_t)0,
+                       (memory_object_offset_t)object->entryOffset,
                        FALSE, curProt, maxProt, VM_INHERIT_NONE);
     if (ret != KERN_SUCCESS) {
         if (g_RC_verbose)
