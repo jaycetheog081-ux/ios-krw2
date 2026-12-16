@@ -280,6 +280,15 @@ static int yh_is_heap(uint64_t v)
     return v && !(v & 7) && v > g_img_hi && v < YH_HEAP_HI;
 }
 
+// 指针可能带 arm64e PAC 签名：先按原值判断，再剥签名判断
+static int yh_heap_norm(uint64_t v, uint64_t *out)
+{
+    if (yh_is_heap(v)) { if (out) *out = v; return 1; }
+    uint64_t a = xpaci(v);
+    if (a != v && yh_is_heap(a)) { if (out) *out = a; return 1; }
+    return 0;
+}
+
 static int yh_in_text(uint64_t v)
 {
     return v >= g_img_lo && v < g_img_hi;
@@ -343,9 +352,10 @@ static int yh_world_check(uint64_t o, uint64_t *lvlOut)
     uint64_t cls = 0, lvl = 0, vtb = 0;
     uint8_t lb[0xD0];
     if (!yh_obj_ok(o)) return 0;
-    if (!cg_read(o + 0x10, &cls, 8) || !yh_is_heap(cls)) return 0;
+    if (!cg_read(o + 0x10, &cls, 8) || !yh_heap_norm(cls, &cls)) return 0;
     if (!cg_read(cls, &vtb, 8) || !yh_in_text_pac(vtb)) return 0;
-    if (!cg_read(o + 0x30, &lvl, 8) || !yh_obj_ok(lvl)) return 0;
+    if (!cg_read(o + 0x30, &lvl, 8) || !yh_heap_norm(lvl, &lvl)) return 0;
+    if (!yh_obj_ok(lvl)) return 0;
     if (!cg_read(lvl, lb, sizeof(lb))) return 0;
     // ULevel 里回指 world 的就是 OwningWorld（1.23 SDK 在 0xB8；整段搜，不写死位置）
     for (uint32_t i = 0; i + 8 <= sizeof(lb); i += 8) {
@@ -459,7 +469,8 @@ static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
     uint8_t *pg = malloc((size_t)YHPAGE);
     if (!pg) return 0;
 
-    uint64_t heapPtrs = 0, vtOk = 0, lvlOk = 0, wc = 0;
+    uint64_t heapPtrs = 0, vtOk = 0, clsOk = 0, lvlPtr = 0, lvlOk = 0, wc = 0;
+    int sampleVt = 0, sampleCls = 0;
     uint64_t found = 0;
     char lb[240];
     snprintf(lb, sizeof(lb), "[全局扫描] 开始 页=%u 范围=%#llx-%#llx\n",
@@ -467,15 +478,21 @@ static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
     log_write(lb);
     for (uint32_t p = 0; p < pages && !found; p++) {
         if ((p % 200) == 0) {
-            snprintf(lb, sizeof(lb), "[全局扫描] 进度 %u/%u 堆指针=%llu vt通过=%llu level通过=%llu world检查=%llu\n",
+            snprintf(lb, sizeof(lb), "[全局扫描] 进度 %u/%u 堆指针=%llu vt通过=%llu cls通过=%llu level通过=%llu world检查=%llu\n",
                      p, pages, (unsigned long long)heapPtrs, (unsigned long long)vtOk,
-                     (unsigned long long)lvlOk, (unsigned long long)wc);
+                     (unsigned long long)clsOk, (unsigned long long)lvlOk, (unsigned long long)wc);
             log_write(lb);
         }
         uint64_t addr = g_data_lo + (uint64_t)p * YHPAGE;
         uint64_t len = g_data_hi - addr;
         if (len > YHPAGE) len = YHPAGE;
         if (!cg_read(addr, pg, len)) continue;
+        if ((p % 200) == 0) {
+            snprintf(lb, sizeof(lb), "[全局扫描] 页%u 页头=%#llx,%#llx,%#llx,%#llx\n", p,
+                     (unsigned long long)yle64(pg), (unsigned long long)yle64(pg + 8),
+                     (unsigned long long)yle64(pg + 16), (unsigned long long)yle64(pg + 24));
+            log_write(lb);
+        }
         for (uint64_t off = 0; off + 8 <= len; off += 8) {
             uint64_t v = yle64(pg + off);
             if (!v || (v & 7)) continue;
@@ -484,8 +501,34 @@ static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
             uint64_t vt = 0;
             if (!cg_read(v, &vt, 8) || !yh_in_text_pac(vt)) continue;
             vtOk++;
+            if (sampleVt < 6) {
+                sampleVt++;
+                uint64_t f10 = 0, f18 = 0, f20 = 0, f30 = 0;
+                cg_read(v + 0x10, &f10, 8);
+                cg_read(v + 0x18, &f18, 8);
+                cg_read(v + 0x20, &f20, 8);
+                cg_read(v + 0x30, &f30, 8);
+                snprintf(lb, sizeof(lb), "[样本vt] v=%#llx vt=%#llx +10=%#llx +18=%#llx +20=%#llx +30=%#llx\n",
+                         (unsigned long long)v, (unsigned long long)vt,
+                         (unsigned long long)f10, (unsigned long long)f18,
+                         (unsigned long long)f20, (unsigned long long)f30);
+                log_write(lb);
+            }
+            // UObject 特征：+0x10 是 ClassPrivate（堆指针，其首 8 字节 vtable 在 __TEXT）
+            uint64_t cls = 0, cvt = 0;
+            if (cg_read(v + 0x10, &cls, 8) && yh_heap_norm(cls, &cls) &&
+                cg_read(cls, &cvt, 8) && yh_in_text_pac(cvt)) {
+                clsOk++;
+                if (sampleCls < 4) {
+                    sampleCls++;
+                    snprintf(lb, sizeof(lb), "[样本类] v=%#llx cls=%#llx cvt=%#llx\n",
+                             (unsigned long long)v, (unsigned long long)cls, (unsigned long long)cvt);
+                    log_write(lb);
+                }
+            }
             uint64_t lvl = 0, lvt = 0;
-            if (!cg_read(v + 0x30, &lvl, 8) || !yh_is_heap(lvl)) continue;
+            if (!cg_read(v + 0x30, &lvl, 8) || !yh_heap_norm(lvl, &lvl)) continue;
+            lvlPtr++;
             if (!cg_read(lvl, &lvt, 8) || !yh_in_text_pac(lvt)) continue;
             lvlOk++;
             wc++;
@@ -497,8 +540,9 @@ static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
             }
         }
     }
-    snprintf(lb, sizeof(lb), "[全局扫描] 页=%u 堆指针=%llu vt通过=%llu level通过=%llu world检查=%llu 命中=%#llx\n",
+    snprintf(lb, sizeof(lb), "[全局扫描] 页=%u 堆指针=%llu vt通过=%llu cls通过=%llu level指针=%llu level通过=%llu world检查=%llu 命中=%#llx\n",
              pages, (unsigned long long)heapPtrs, (unsigned long long)vtOk,
+             (unsigned long long)clsOk, (unsigned long long)lvlPtr,
              (unsigned long long)lvlOk, (unsigned long long)wc,
              (unsigned long long)found);
     log_write(lb);
