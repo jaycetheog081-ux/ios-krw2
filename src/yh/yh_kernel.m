@@ -461,7 +461,17 @@ static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
 
     uint64_t heapPtrs = 0, vtOk = 0, lvlOk = 0, wc = 0;
     uint64_t found = 0;
+    char lb[240];
+    snprintf(lb, sizeof(lb), "[全局扫描] 开始 页=%u 范围=%#llx-%#llx\n",
+             pages, (unsigned long long)g_data_lo, (unsigned long long)g_data_hi);
+    log_write(lb);
     for (uint32_t p = 0; p < pages && !found; p++) {
+        if ((p % 200) == 0) {
+            snprintf(lb, sizeof(lb), "[全局扫描] 进度 %u/%u 堆指针=%llu vt通过=%llu level通过=%llu world检查=%llu\n",
+                     p, pages, (unsigned long long)heapPtrs, (unsigned long long)vtOk,
+                     (unsigned long long)lvlOk, (unsigned long long)wc);
+            log_write(lb);
+        }
         uint64_t addr = g_data_lo + (uint64_t)p * YHPAGE;
         uint64_t len = g_data_hi - addr;
         if (len > YHPAGE) len = YHPAGE;
@@ -487,7 +497,6 @@ static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
             }
         }
     }
-    char lb[240];
     snprintf(lb, sizeof(lb), "[全局扫描] 页=%u 堆指针=%llu vt通过=%llu level通过=%llu world检查=%llu 命中=%#llx\n",
              pages, (unsigned long long)heapPtrs, (unsigned long long)vtOk,
              (unsigned long long)lvlOk, (unsigned long long)wc,

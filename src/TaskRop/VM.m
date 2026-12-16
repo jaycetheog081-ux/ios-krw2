@@ -6,6 +6,7 @@
 //
 
 #import <Foundation/Foundation.h>
+#include <stdlib.h>
 #import "RemoteCall.h"
 #import "vm.h"
 #import "../kexploit/krw.h"
@@ -82,6 +83,62 @@ static uint64_t vm_map_find_entry_linear(uint64_t vm_map_ptr, uint64_t address)
     return found_entry;
 }
 
+// 每张 vm_map 的「区间 -> entry」缓存：扫一次建好，查询走二分，
+// 避免每次读页都从第一个 entry 线性扫一遍（目标 vm_map 大时会把扫描拖死）
+#define VM_CACHE_MAX 65536
+static uint64_t g_vc_map = 0;
+static int      g_vc_n = 0;
+static int      g_vc_sorted = 0;
+static uint64_t *g_vc_s = NULL;
+static uint64_t *g_vc_e = NULL;
+static uint64_t *g_vc_ent = NULL;
+
+static void vm_map_cache_clear(void) {
+    free(g_vc_s); free(g_vc_e); free(g_vc_ent);
+    g_vc_s = g_vc_e = g_vc_ent = NULL;
+    g_vc_map = 0; g_vc_n = 0; g_vc_sorted = 0;
+}
+
+static void vm_map_cache_build(uint64_t vm_map_ptr) {
+    vm_map_cache_clear();
+    if (!vm_map_ptr) return;
+    g_vc_s = malloc(sizeof(uint64_t) * VM_CACHE_MAX);
+    g_vc_e = malloc(sizeof(uint64_t) * VM_CACHE_MAX);
+    g_vc_ent = malloc(sizeof(uint64_t) * VM_CACHE_MAX);
+    if (!g_vc_s || !g_vc_e || !g_vc_ent) { vm_map_cache_clear(); return; }
+    int n = 0;
+    int overflow = 0;
+    vm_map_iterate_entries(vm_map_ptr, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
+        if (n >= VM_CACHE_MAX) { overflow = 1; *stop = YES; return; }
+        g_vc_s[n] = start; g_vc_e[n] = end; g_vc_ent[n] = entry; n++;
+    });
+    if (overflow) {
+        // 太大就用不了缓存，记下 map 防止每次都重建，查询改走线性
+        free(g_vc_s); free(g_vc_e); free(g_vc_ent);
+        g_vc_s = g_vc_e = g_vc_ent = NULL;
+        g_vc_n = 0; g_vc_sorted = 0; g_vc_map = vm_map_ptr;
+        return;
+    }
+    int sorted = 1;
+    for (int i = 1; i < n; i++) if (g_vc_s[i] < g_vc_s[i-1]) { sorted = 0; break; }
+    g_vc_map = vm_map_ptr; g_vc_n = n; g_vc_sorted = sorted;
+}
+
+static uint64_t vm_map_find_entry_cached(uint64_t vm_map_ptr, uint64_t address) {
+    if (g_vc_map != vm_map_ptr) vm_map_cache_build(vm_map_ptr);
+    if (g_vc_n <= 0 || !g_vc_sorted) return 0;
+    int lo = 0, hi = g_vc_n - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (address < g_vc_s[mid]) hi = mid - 1;
+        else if (address >= g_vc_e[mid]) lo = mid + 1;
+        else return g_vc_ent[mid];
+    }
+    return 0;
+}
+
+int vm_map_cache_count(void) { return g_vc_n; }
+
 // 照 YH 的 _vm_map_find_entry（0x10010a1d0）：
 //   root = kreadptr(vm_map + 0x38)；节点里 left = [node+0]、right = [node+8]
 //   entry 相对 node 偏移 -0x20，start/end 在 node-0x10 / node-0x8
@@ -91,6 +148,12 @@ uint64_t vm_map_find_entry(uint64_t vm_map_ptr, uint64_t address)
     if (!vm_map_ptr || !address) return 0;
     // 线性遍历在 17.6.1 上验证过能稳定读 SpringBoard；
     // 树遍历（vm_map+0x38）返回过非法 entry，会让后续 kwrite_zone_element 写坏内核把 App 顶掉。
+    // 先走区间缓存（一次建表、二分查询），缓存不可用时才退回线性。
+    if (g_vc_map != vm_map_ptr) vm_map_cache_build(vm_map_ptr);
+    if (g_vc_n > 0 && g_vc_sorted) {
+        uint64_t ent = vm_map_find_entry_cached(vm_map_ptr, address);
+        return ent;   // 缓存覆盖整张 map：0 就是没映射
+    }
     return vm_map_find_entry_linear(vm_map_ptr, address);
 }
 
