@@ -413,7 +413,7 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
     const uint32_t per = 0x10000;       // NumElementsPerChunk
     const uint32_t batch = 256;
     const uint64_t itemSize = 0x18;
-    const uint32_t maxScan = 65536;     // 上限，找到即停
+    const uint32_t maxScan = 200000;    // 上限，找到即停
     uint8_t *items = malloc((size_t)batch * itemSize);
     if (!items) return 0;
 
@@ -440,7 +440,7 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
                 if (!o) continue;
                 // 便宜预筛：+0x30 必须是堆指针且它指向的 vtable 在 __TEXT
                 uint64_t lvl = 0, lvt = 0;
-                if (!cg_read(o + 0x30, &lvl, 8) || !yh_is_heap(lvl)) continue;
+                if (!cg_read(o + 0x30, &lvl, 8) || !yh_heap_norm(lvl, &lvl)) continue;
                 if (!cg_read(lvl, &lvt, 8) || !yh_in_text_pac(lvt)) continue;
                 if (yh_world_check(o, &lvl)) {
                     found = o;
@@ -811,6 +811,31 @@ int yh_probe_target(const char *name) {
         }
     }
     (void)uobjectarray;
+    // ---- 1.26：用 IDA 特征码定位到的 GUObjectArray ----
+    // iOS_UEDumper 的 DeltaForce profile 的 idaPatterns 在 1.26 CodeV 的
+    // __text 里多处命中，ADRP/ADD 都指向镜像地址 0x10a09e200（base+0xa09e200），
+    // 即 FUObjectArray 全局；+0x10 是 ObjObjects（TUObjectArray）
+    {
+        tuoaAddr = 0;   // 旧 1.23 偏移推出来的值不可信，改用下面 1.26 特征码定位的结果
+        uint64_t goff = 0x10a09e200ULL - 0x100000000ULL;
+        uint64_t g = base + goff;
+        uint64_t gval = 0;
+        int gv_ok = cg_read(g, &gval, 8);
+        snprintf(b, sizeof(b), "[1.26] GUObjectArray base+%#llx -> [g]=%#llx\n",
+                 (unsigned long long)goff, (unsigned long long)gval);
+        log_write(b);
+        uint64_t cands[2] = { g + 0x10, 0 };
+        int nc = 1;
+        if (gv_ok && yh_heap_norm(gval, &gval)) cands[nc++] = gval + 0x10;
+        for (int ci = 0; ci < nc && !tuoaAddr; ci++) {
+            uint64_t c2 = 0; uint32_t n2 = 0;
+            int ok2 = yh_tuobj_info(cands[ci], &c2, &n2);
+            snprintf(b, sizeof(b), "[1.26] 试 TUObjectArray @%#llx -> ok=%d objects=%#llx Num=%u\n",
+                     (unsigned long long)cands[ci], ok2, (unsigned long long)c2, n2);
+            log_write(b);
+            if (ok2) tuoaAddr = cands[ci];
+        }
+    }
     {
         uint64_t evt = 0;
         int eok = engine ? (cg_read(engine, &evt, 8) && yh_in_text_pac(evt)) : 0;
