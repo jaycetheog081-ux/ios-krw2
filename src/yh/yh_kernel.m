@@ -277,7 +277,8 @@ static int yh_parse_macho(uint64_t base, yh_seg *segs, int maxseg)
 
 static int yh_is_heap(uint64_t v)
 {
-    return v && !(v & 7) && v > g_img_hi && v < YH_HEAP_HI;
+    uint64_t lo = g_data_hi ? g_data_hi : g_img_hi;
+    return v && !(v & 7) && v > lo && v < YH_HEAP_HI;
 }
 
 // 指针可能带 arm64e PAC 签名：先按原值判断，再剥签名判断
@@ -496,7 +497,8 @@ static uint64_t yh_world_from_dataseg(uint64_t *lvlOut, uint64_t *slotOut)
         for (uint64_t off = 0; off + 8 <= len; off += 8) {
             uint64_t v = yle64(pg + off);
             if (!v || (v & 7)) continue;
-            if (!(v > g_img_hi && v < 0x1000000000ULL)) continue;
+            // 排除 __DATA 段内的地址（那些是指向数据/字符串的指针，不是堆对象）
+            if (!(v > g_data_hi && v < 0x1000000000ULL)) continue;
             heapPtrs++;
             uint64_t vt = 0;
             if (!cg_read(v, &vt, 8) || !yh_in_text_pac(vt)) continue;
