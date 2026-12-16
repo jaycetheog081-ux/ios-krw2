@@ -468,8 +468,20 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
                 nWc++;
                 if (yh_world_check(o, &lvl)) {
                     hits++;
-                    snprintf(lb, sizeof(lb), "[World候选] #%d o=%#llx lvl=%#llx\n",
-                             hits, (unsigned long long)o, (unsigned long long)lvl);
+                    uint64_t f10 = 0, f18 = 0, f20 = 0, f38 = 0, f98 = 0, fa0 = 0, f1c0 = 0;
+                    cg_read(o + 0x10, &f10, 8);
+                    cg_read(o + 0x18, &f18, 8);
+                    cg_read(o + 0x20, &f20, 8);
+                    cg_read(o + 0x38, &f38, 8);
+                    cg_read(o + 0x98, &f98, 8);
+                    cg_read(o + 0xA0, &fa0, 8);
+                    cg_read(o + 0x1C0, &f1c0, 8);
+                    snprintf(lb, sizeof(lb), "[World候选] #%d o=%#llx lvl=%#llx cls=%#llx name=%#llx out=%#llx nd=%#llx 98=%#llx A0=%#llx 1C0=%#llx\n",
+                             hits, (unsigned long long)o, (unsigned long long)lvl,
+                             (unsigned long long)f10, (unsigned long long)f18,
+                             (unsigned long long)f20, (unsigned long long)f38,
+                             (unsigned long long)f98, (unsigned long long)fa0,
+                             (unsigned long long)f1c0);
                     log_write(lb);
                     if (!found) { found = o; if (lvlOut) *lvlOut = lvl; }
                     if (hits >= 12) break;
