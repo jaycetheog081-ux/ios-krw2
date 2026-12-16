@@ -709,7 +709,8 @@ static int yh_actor_entry_header(uint64_t addr, uint64_t *arrOut, uint32_t *cntO
 // ULevel::Actors 在 SDK 里被并进 Pad_0x28[0x90]，按 TArray 特征从 0x28 往后试
 static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outPtr, uint32_t *outCnt)
 {
-    for (uint32_t o = 0x28; o <= 0x600; o += 8) {
+    int nearLog = 0;
+    for (uint32_t o = 0x28; o <= 0x1200; o += 8) {
         uint64_t ptr = 0;
         uint32_t cnt = 0, cap = 0;
         uint64_t head[8] = {0};
@@ -718,12 +719,30 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
         if (!cg_read(level + o + 12, &cap, 4)) continue;
         if (!yh_is_heap(ptr) || cnt == 0 || cnt > 4096) continue;
         uint32_t probe = cnt < 8 ? cnt : 8;
-        if (!cg_read(ptr, head, (uint64_t)probe * 8)) continue;
+        if (!cg_read(ptr, head, (uint64_t)probe * 8)) {
+            if (nearLog < 8) {
+                nearLog++;
+                char nb[200];
+                snprintf(nb, sizeof(nb), "[LdArray] +%#x ptr=%#llx cnt=%u 头读失败\n",
+                         o, (unsigned long long)ptr, cnt);
+                log_write(nb);
+            }
+            continue;
+        }
         int good = 0;
         for (uint32_t i = 0; i < probe; i++) {
             if (head[i] && yh_obj_ok(head[i])) good++;
         }
-        if (good < 2) continue;
+        if (good < 2) {
+            if (nearLog < 8) {
+                nearLog++;
+                char nb[200];
+                snprintf(nb, sizeof(nb), "[LdArray] +%#x ptr=%#llx cnt=%u good=%d head0=%#llx\n",
+                         o, (unsigned long long)ptr, cnt, good, (unsigned long long)head[0]);
+                log_write(nb);
+            }
+            continue;
+        }
         *outOff = o;
         *outPtr = ptr;
         *outCnt = cnt;
@@ -773,6 +792,8 @@ int yh_probe_target(const char *name) {
             if (cn[0] && (strcasecmp(cn, name) == 0 || strcasestr(cn, name))) {
                 target = p;
                 hit = 1;
+                snprintf(b, sizeof(b), "[探测] 命中进程 %s proc=%#llx\n", cn, (unsigned long long)p);
+                log_write(b);
                 break;
             }
             p = ds_kread64(p + off);
