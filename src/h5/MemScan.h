@@ -25,6 +25,7 @@ extern "C" {
     int  h5kr_regions(uint64_t *bases, uint64_t *sizes, int maxn);
     bool h5kr_set_target_pid(int pid);
     void log_write(const char *msg);
+    uint64_t h5_target_base(void);
 }
 
 #include "vmtag.h"

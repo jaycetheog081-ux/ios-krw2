@@ -679,8 +679,15 @@ JSExportAs(getResults, -(NSArray*)getResults:(int)maxCount param1:(int)skipCount
 
 -(NSArray*)getRangesList:(JSValue*)filter
 {
-    if(self.targetpid!=getpid())
+    if(self.targetpid!=getpid()) {
+        uint64_t hb = h5_target_base();
+        if (hb) {
+            return @[ @{ @"name": @"CodeV",
+                        @"start": [NSString stringWithFormat:@"0x%llX", hb],
+                        @"end": [NSString stringWithFormat:@"0x%llX", hb + 0x40000000ULL] } ];
+        }
         return [self getRangesList2:filter];
+    }
     
     NSMutableArray* results = [[NSMutableArray alloc] init];
         

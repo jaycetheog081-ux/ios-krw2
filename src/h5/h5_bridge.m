@@ -140,6 +140,8 @@ int h5_select_pid(int pid)
     return h5gg_set_target_pid(pid) ? 1 : 0;
 }
 
+uint64_t h5_target_base(void) { return cg_unity_base(); }
+
 // 由 ViewController 在内核 ready 后调用（主线程）：打开 H5GG 面板
 void h5_attach_and_show(void)
 {
