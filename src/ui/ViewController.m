@@ -3,14 +3,14 @@
 #import "yh_kernel.h"
 
 void h5_attach_and_show(void);
+int  h5_list_apps(void);
+int  h5_select_pid(int pid);
 
 @interface ViewController ()
 @property (nonatomic, strong) LogTextView *log;
-@property (nonatomic, strong) UIVisualEffectView *card;
-@property (nonatomic, strong) UILabel *targetLabel;
-@property (nonatomic, strong) UIButton *kernelBtn;
-@property (nonatomic, strong) UIButton *startBtn;
-@property (nonatomic, strong) UIButton *blockBtn;
+@property (nonatomic, strong) UILabel *hintLabel;
+@property (nonatomic, strong) UITextField *pidField;
+@property (nonatomic, strong) UIButton *okBtn;
 @property (nonatomic, assign) BOOL running;
 @end
 
@@ -24,138 +24,101 @@ static void out_line(const char *s) {
     log_write(t);
 }
 
-- (UIButton *)pillButton:(NSString *)title action:(SEL)sel {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
-    b.backgroundColor = [UIColor colorWithRed:0.04 green:0.52 blue:1.0 alpha:1.0];
-    b.layer.cornerRadius = 28;
-    b.layer.cornerCurve = kCACornerCurveContinuous;
-    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:b];
-    return b;
-}
-
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.blackColor;
+    // 和 H5GG 面板一样的浅灰底
+    self.view.backgroundColor = [UIColor colorWithRed:0.906 green:0.906 blue:0.906 alpha:1.0];
+
     log_init();
     log_load_tail(70);
     log_write("\n---- 新会话 ----\n");
 
-    CAGradientLayer *bg = [CAGradientLayer layer];
-    bg.colors = @[ (id)[UIColor colorWithWhite:0.07 alpha:1].CGColor,
-                   (id)[UIColor colorWithWhite:0.015 alpha:1].CGColor ];
-    bg.frame = self.view.bounds;
-    [self.view.layer addSublayer:bg];
-
-    self.card = [[UIVisualEffectView alloc] initWithEffect:
-                 [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    self.card.layer.cornerRadius = 22;
-    self.card.layer.cornerCurve = kCACornerCurveContinuous;
-    self.card.layer.masksToBounds = YES;
-    self.card.layer.borderWidth = 0.5;
-    self.card.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
-    [self.view addSubview:self.card];
-
     self.log = [[LogTextView alloc] init];
-    self.log.backgroundColor = UIColor.clearColor;
-    self.log.textColor = [UIColor colorWithWhite:0.95 alpha:1];
-    self.log.textContainerInset = UIEdgeInsetsMake(14, 12, 14, 12);
-    [self.card.contentView addSubview:self.log];
+    self.log.backgroundColor = [UIColor colorWithRed:0.906 green:0.906 blue:0.906 alpha:1.0];
+    self.log.textColor = [UIColor colorWithWhite:0.06 alpha:1];
+    self.log.textContainerInset = UIEdgeInsetsMake(10, 8, 10, 8);
+    [self.view addSubview:self.log];
 
-    self.targetLabel = [[UILabel alloc] init];
-    self.targetLabel.text = @"无畏契约 · 内透";
-    self.targetLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1];
-    self.targetLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    self.targetLabel.textAlignment = NSTextAlignmentCenter;
-    [self.view addSubview:self.targetLabel];
+    self.hintLabel = [[UILabel alloc] init];
+    self.hintLabel.text = @"选择进程pid：";
+    self.hintLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+    self.hintLabel.textColor = [UIColor colorWithWhite:0.08 alpha:1];
+    [self.view addSubview:self.hintLabel];
 
-    self.kernelBtn = [self pillButton:@"初始化内核" action:@selector(run)];
-    self.startBtn = [self pillButton:@"启动功能" action:@selector(startFeature)];
-    self.startBtn.alpha = 0.45;
-    self.startBtn.enabled = NO;
-    self.blockBtn = [self pillButton:@"屏蔽" action:@selector(blockFeature)];
-    self.blockBtn.alpha = 0.45;
-    self.blockBtn.enabled = NO;
+    self.pidField = [[UITextField alloc] init];
+    self.pidField.keyboardType = UIKeyboardTypeNumberPad;
+    self.pidField.borderStyle = UITextBorderStyleRoundedRect;
+    self.pidField.backgroundColor = UIColor.whiteColor;
+    self.pidField.placeholder = @"pid";
+    self.pidField.font = [UIFont systemFontOfSize:17];
+    [self.view addSubview:self.pidField];
+
+    self.okBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.okBtn setTitle:@"确认" forState:UIControlStateNormal];
+    [self.okBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.okBtn.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    self.okBtn.backgroundColor = [UIColor colorWithRed:0.18 green:0.62 blue:0.36 alpha:1.0];
+    self.okBtn.layer.cornerRadius = 8;
+    [self.okBtn addTarget:self action:@selector(onConfirmPid) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.okBtn];
+
+    // 点空白处收起键盘
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKb)];
+    tap.cancelsTouchesInView = NO;
+    [self.view addGestureRecognizer:tap];
 
     ds_set_progress_callback(out_line);
     ds_set_log_callback(out_line);
 
     // 打开 App 自动初始化内核
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
         [self run];
     });
+}
+
+- (void)dismissKb {
+    [self.view endEditing:YES];
+}
+
+- (void)onConfirmPid {
+    NSString *s = [self.pidField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    int pid = s.length ? [s intValue] : 0;
+    if (pid <= 0) {
+        out_line("pid 无效");
+        return;
+    }
+    int ok = ds_is_ready() ? h5_select_pid(pid) : 0;
+    if (ok) {
+        char b[96];
+        snprintf(b, sizeof(b), "目标进程已选：pid=%d", pid);
+        out_line(b);
+    } else {
+        out_line("选进程失败，pid 对不对？");
+    }
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
-    CGFloat margin = 16;
-    CGFloat cardTop = 96;
-    CGFloat cardBottom = h - 276;
-    self.card.frame = CGRectMake(margin, cardTop, w - margin * 2, cardBottom - cardTop);
-    self.log.frame = self.card.contentView.bounds;
+    CGFloat margin = 12;
+    CGFloat bottom = 78;
+    self.log.frame = CGRectMake(margin, 58, w - margin * 2, h - 58 - bottom - 6);
 
-    self.targetLabel.frame = CGRectMake(margin, cardBottom + 16, w - margin * 2, 24);
-    self.kernelBtn.frame = CGRectMake(margin, cardBottom + 62, w - margin * 2, 56);
-    self.startBtn.frame = CGRectMake(margin, cardBottom + 128, w - margin * 2, 56);
-    self.blockBtn.frame = CGRectMake(margin, cardBottom + 194, w - margin * 2, 56);
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    self.view.window.backgroundColor = UIColor.blackColor;
-}
-
-- (void)startFeature {
-    if (!ds_is_ready()) {
-        out_line("内核还没初始化");
-        return;
-    }
-    if (self.running) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        out_line("扫 key 中…");
-        int rc = yh_scan_key();
-        out_line(rc == 0 ? "扫 key 完成（看上面候选）" : "扫 key 结束，没有候选");
-    });
-}
-
-- (void)blockFeature {
-    if (!ds_is_ready()) {
-        out_line("内核还没初始化");
-        return;
-    }
-    if (self.running) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        out_line("→ 原厂 pak");
-        int rc = yh_pak_apply(0);
-        char b[128];
-        snprintf(b, sizeof(b), rc == 0 ? "✓ 已屏蔽（原厂）" : "✗ 写入失败 rc=%d", rc);
-        out_line(b);
-    });
+    CGFloat y = h - bottom;
+    self.hintLabel.frame = CGRectMake(margin, y + 8, 112, 32);
+    CGFloat fieldX = margin + 114;
+    self.okBtn.frame = CGRectMake(w - margin - 62, y + 6, 62, 36);
+    self.pidField.frame = CGRectMake(fieldX, y + 6, self.okBtn.frame.origin.x - fieldX - 8, 36);
 }
 
 - (void)run {
-    if (self.running) return;
+    if (self.running || ds_is_ready()) return;
     self.running = YES;
-    self.startBtn.enabled = NO;
-    self.startBtn.alpha = 0.45;
     out_line("内核加载中…");
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if (ds_is_ready()) {
-            out_line("内核已就绪");
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self.startBtn.enabled = YES;
-                self.startBtn.alpha = 1.0;
-                self.blockBtn.enabled = YES;
-                self.blockBtn.alpha = 1.0;
-                self.running = NO;
-            });
-            return;
-        }
+        g_log_quiet = 1;   // 过滤内核层的啰嗦日志
 
         NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
         NSString *kc = [doc stringByAppendingPathComponent:@"kernelcache"];
@@ -163,35 +126,30 @@ static void out_line(const char *s) {
         int rc = dlkerncache(kc.fileSystemRepresentation);
         char buf[256];
         if (rc != 0) {
-            snprintf(buf, sizeof(buf), "Kernelcache failed: %s", lastkernerror());
+            snprintf(buf, sizeof(buf), "内核缓存失败: %s", lastkernerror());
             out_line(buf);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self.running = NO;
-            });
+            dispatch_async(dispatch_get_main_queue(), ^{ self.running = NO; });
             return;
         }
-        out_line("内核缓存 OK");
+        out_line("内核缓存Ok");
         xpf_offsets_init();
 
-        g_log_quiet = 1;
         out_line("内核启动中…");
         int r2 = ds_run();
         if (r2 != 0) {
-            snprintf(buf, sizeof(buf), "KRW failed rc=%d", r2);
-        } else {
-            snprintf(buf, sizeof(buf), "KRW ready base=0x%llx slide=0x%llx",
-                     ds_get_kernel_base(), ds_get_kernel_slide());
+            snprintf(buf, sizeof(buf), "内核启动失败 rc=%d", r2);
+            out_line(buf);
+            dispatch_async(dispatch_get_main_queue(), ^{ self.running = NO; });
+            return;
         }
-        out_line(buf);
+        out_line("内核能力已就绪…");
 
+        // 自动列出正在运行的 App 进程
+        h5_list_apps();
+
+        // 弹 H5GG 面板 + 自动把目标设成 CodeV
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (r2 == 0) {
-                self.startBtn.enabled = YES;
-                self.startBtn.alpha = 1.0;
-                self.blockBtn.enabled = YES;
-                self.blockBtn.alpha = 1.0;
-                h5_attach_and_show();
-            }
+            h5_attach_and_show();
             self.running = NO;
         });
     });

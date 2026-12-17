@@ -91,9 +91,12 @@ int g_log_quiet = 0;
 
 static int log_is_noisy(const char *m) {
     return !strncmp(m, "[+]", 3) || !strncmp(m, "[i]", 3) || !strncmp(m, "[*]", 3) ||
-           !strncmp(m, "[leak]", 6) || !strncmp(m, "[kex]", 5) ||
-           !strncmp(m, "[ds] enter", 10) || !strncmp(m, "[ds] kexploit rc", 16) ||
-           !strncmp(m, "early_kread64", 13) || !strncmp(m, "win??", 5);
+           !strncmp(m, "[leak]", 6) || !strncmp(m, "[kex]", 5) || !strncmp(m, "[ds]", 4) ||
+           !strncmp(m, "KRW ready", 9) || !strncmp(m, "early_kread64", 13) || !strncmp(m, "win??", 5) ||
+           !strncmp(m, "[builtin]", 9) || !strncmp(m, "(builtin)", 9) || !strncmp(m, "builtin offsets", 15) ||
+           !strncmp(m, "[vm_create_shmem", 16) || !strncmp(m, "[vm_map_remote_page", 19) ||
+           !strncmp(m, "[remote_read", 12) || !strncmp(m, "[remote_write", 13) ||
+           !strncmp(m, "[cg]", 4);
 }
 
 void log_write(const char *msg) {

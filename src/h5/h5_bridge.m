@@ -53,6 +53,40 @@ bool h5kr_set_target_pid(int pid)
     return cg_open_proc(proc);
 }
 
+extern void log_write(const char *msg);
+extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
+
+// 自动列出“正在运行的 App 进程”（内核 proc 链 + 路径过滤 /Application/）
+int h5_list_apps(void)
+{
+    uint64_t self = proc_self();
+    uint64_t p = self;
+    int n = 0;
+    char lb[160];
+    while (p && n < 400) {
+        char name[64] = {0};
+        kreadbuf(p + off_proc_p_name, name, sizeof(name) - 1);
+        int32_t pid = kread32(p + off_proc_p_pid);
+        char path[1024] = {0};
+        if (pid > 0 && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, "/Application/")) {
+            snprintf(lb, sizeof(lb), "[进程] %d  %s\n", pid, name);
+            log_write(lb);
+            n++;
+        }
+        p = kread64(p + off_proc_p_list_le_next);
+        if (p == self) break;
+    }
+    snprintf(lb, sizeof(lb), "[进程] 共 %d 个\n", n);
+    log_write(lb);
+    return n;
+}
+
+// 输入 pid → 把 H5GG 的目标设成该进程
+int h5_select_pid(int pid)
+{
+    return h5gg_set_target_pid(pid) ? 1 : 0;
+}
+
 // 由 ViewController 在内核 ready 后调用（主线程）：打开 H5GG 面板并把目标设成 CodeV
 void h5_attach_and_show(void)
 {
@@ -61,6 +95,10 @@ void h5_attach_and_show(void)
     uint64_t p = proc_find_by_name("CodeV");
     if (p && p != (uint64_t)-1) {
         int32_t pid = kread32(p + off_proc_p_pid);
-        h5gg_set_target_pid((int)pid);
+        if (h5gg_set_target_pid((int)pid)) {
+            char lb[96];
+            snprintf(lb, sizeof(lb), "[目标] CodeV  pid=%d\n", pid);
+            log_write(lb);
+        }
     }
 }
