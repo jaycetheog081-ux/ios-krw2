@@ -61,14 +61,14 @@ static void out_line(const char *s) {
     [self.card.contentView addSubview:self.log];
 
     self.targetLabel = [[UILabel alloc] init];
-    self.targetLabel.text = @"目标 · 无畏契约";
+    self.targetLabel.text = @"沙盒逃逸测试";
     self.targetLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1];
     self.targetLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     self.targetLabel.textAlignment = NSTextAlignmentCenter;
     [self.view addSubview:self.targetLabel];
 
     self.kernelBtn = [self pillButton:@"初始化内核" action:@selector(run)];
-    self.startBtn = [self pillButton:@"启动功能" action:@selector(startFeature)];
+    self.startBtn = [self pillButton:@"测试沙盒逃逸" action:@selector(startFeature)];
     self.startBtn.alpha = 0.45;
     self.startBtn.enabled = NO;
 
@@ -107,7 +107,7 @@ static void out_line(const char *s) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         int rc = yh_probe_target("codev");
         char b[96];
-        snprintf(b, sizeof(b), "探测结束，返回码 %d", rc);
+        snprintf(b, sizeof(b), "沙盒测试结束，返回码 %d", rc);
         out_line(b);
     });
 }
@@ -121,7 +121,7 @@ static void out_line(const char *s) {
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         if (ds_is_ready()) {
-            out_line("内核已初始化，直接点启动功能即可");
+            out_line("内核已初始化，直接点测试沙盒逃逸");
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.startBtn.enabled = YES;
                 self.startBtn.alpha = 1.0;

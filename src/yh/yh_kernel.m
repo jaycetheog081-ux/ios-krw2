@@ -9,6 +9,10 @@
 #import <stdarg.h>
 #import <string.h>
 #import <math.h>
+#import <dirent.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <unistd.h>
 
 #import "yh_kernel.h"
 #import "../kexploit/kexploit_opa334.h"
@@ -1089,725 +1093,98 @@ static void yh_scan_obj_arrays(uint64_t t)
 #pragma mark 探测主流程
 
 int yh_probe_target(const char *name) {
-    char b[320];
-    extern bool g_RC_verbose;
-    g_RC_verbose = false;   // 关掉每页一行的映射日志
-    cg_set_soft_scan();     // 扫描期间坏地址只当单次失败，不停用整条读通道
+    (void)name;
+    char b[512];
 
-    if (!rwSocketPcb) { log_write("[探测] rwSocketPcb 为空，内核还没就绪\n"); return -1; }
-    uint64_t soc = ds_kread64(rwSocketPcb + off_inpcb_inp_socket);
-    if (!soc) soc = ds_kread64(rwSocketPcb + 0x28);
-    if (!soc) soc = ds_kread64(rwSocketPcb + 0x38);
-    uint64_t th  = ds_kread64(soc + off_socket_so_background_thread);
-    if (!th) th = ds_kread64(soc + 0x2a8);
-    uint64_t tro = ds_kread64(th + off_thread_t_tro);
-    uint64_t self = ds_kread64(tro + off_thread_ro_tro_proc);
-    snprintf(b, sizeof(b), "[探测] socket=%#llx thread=%#llx tro=%#llx proc=%#llx\n",
-             (unsigned long long)soc, (unsigned long long)th,
-             (unsigned long long)tro, (unsigned long long)self);
+    extern int patch_sandbox_ext(void);
+    extern int check_sandbox_var_rw(void);
+
+    log_write("[沙盒] 开始测试沙盒逃逸\n");
+
+    int rc = patch_sandbox_ext();
+    snprintf(b, sizeof(b), "[沙盒] patch_sandbox_ext -> %d\n", rc);
     log_write(b);
-    if (!self) { log_write("[探测] 自身进程链断开\n"); return -1; }
 
-    // 从自身进程沿 p_list 双向遍历：只往后走会漏掉排在自身前面的进程
-    uint64_t target = 0;
+    int chk = check_sandbox_var_rw();
+    snprintf(b, sizeof(b), "[沙盒] sandbox_check(/var rw) -> %d\n", chk);
+    log_write(b);
+
+    // 实测：列 /var
+    DIR *dv = opendir("/var");
+    if (!dv) {
+        snprintf(b, sizeof(b), "[沙盒] opendir /var 失败 errno=%d (%s)\n", errno, strerror(errno));
+        log_write(b);
+        return -1;
+    }
+    int nv = 0;
+    struct dirent *de;
+    while ((de = readdir(dv))) nv++;
+    closedir(dv);
+    snprintf(b, sizeof(b), "[沙盒] /var 可列：%d 项\n", nv);
+    log_write(b);
+
+    // 找 codev 的容器
+    const char *base = "/var/mobile/Containers/Data/Application";
+    DIR *da = opendir(base);
+    if (!da) {
+        snprintf(b, sizeof(b), "[沙盒] opendir %s 失败 errno=%d\n", base, errno);
+        log_write(b);
+        return -1;
+    }
     int n = 0;
-    int hit = 0;
-    for (int dir = 0; dir < 2 && !target; dir++) {
-        uint32_t off = (dir == 0) ? off_proc_p_list_le_next : off_proc_p_list_le_prev;
-        uint64_t p = (dir == 0) ? self : ds_kread64(self + off_proc_p_list_le_prev);
-        int seen = 0;
-        while (p && seen < 800) {
-            char cn[32] = {0};
-            ds_kreadbuf(p + off_proc_p_name, cn, 32);
-            if (0 && seen < 60) {
-                // 失败时把前 60 条进程名打进日志，便于核对真实名称
-                snprintf(b, sizeof(b), "[ps%s] %s\n", dir ? "P" : "N", cn);
-                log_write(b);
-            }
-            if (cn[0] && (strcasecmp(cn, name) == 0 || strcasestr(cn, name))) {
-                target = p;
-                hit = 1;
-                snprintf(b, sizeof(b), "[探测] 命中进程 %s proc=%#llx\n", cn, (unsigned long long)p);
-                log_write(b);
-                break;
-            }
-            p = ds_kread64(p + off);
-            seen++;
-            n++;
-        }
-    }
-    (void)hit;
-    snprintf(b, sizeof(b), "[探测] 扫描 %d 个进程，目标=%#llx\n", n, target);
-    log_write(b);
-    if (!target) return -2;
-
-    if (!cg_open_proc(target)) { log_write("[探测] 打开目标内存失败\n"); return -3; }
-
-    uint64_t base = cg_unity_base();
-    snprintf(b, sizeof(b), "[探测] 主二进制 base=%#llx\n", base);
-    log_write(b);
-
-    uint32_t magic = 0;
-    if (cg_read(base, &magic, 4)) {
-        snprintf(b, sizeof(b), "[探测] 读到文件头 = %#x\n", magic);
-        log_write(b);
-    } else {
-        log_write("[探测] 读文件头失败\n");
-        return -4;
-    }
-
-    // 段表：__TEXT 用来做 vtable 合法性判断，顺手打进日志
-    yh_seg segs[32];
-    int nseg = yh_parse_macho(base, segs, 32);
-    g_img_lo = base;
-    g_img_hi = base + 0x899c000ULL;
-    if (nseg > 0) {
-        for (int i = 0; i < nseg; i++) {
-            uint64_t s = base + (segs[i].vmaddr - 0x100000000ULL);
-            if (strcmp(segs[i].name, "__TEXT") == 0) {
-                g_img_lo = s;
-                g_img_hi = s + segs[i].vmsize;
-            } else if (strcmp(segs[i].name, "__DATA") == 0) {
-                g_data_lo = s;
-                g_data_hi = s + segs[i].vmsize;
-                g_bss_lo = s + segs[i].filesize;
-                g_bss_hi = s + segs[i].vmsize;
-            }
-        }
-        snprintf(b, sizeof(b), "[段] %d 段 __TEXT=%#llx-%#llx\n",
-                 nseg, (unsigned long long)g_img_lo, (unsigned long long)g_img_hi);
-        log_write(b);
-    } else {
-        log_write("[段] 段表解析失败，用 __TEXT 大小 0x899c000 兜底\n");
-    }
-
-    // 1.23 SDK 的三个指针偏移（UObjectArray / Engine 在 1.26 里仍然有效）
-    const struct { const char *name; uint64_t sdk; } ptrs[] = {
-        { "UObjectArray", 0x109a7b4c0ULL },
-        { "Engine",       0x109b171c8ULL },
-        { "World",        0x113e92db8ULL },
-    };
-    uint64_t uobjectarray = 0, engine = 0, worldOld = 0;
-    for (int i = 0; i < 3; i++) {
-        uint64_t off = ptrs[i].sdk - 0x100000000ULL;
-        uint64_t v = 0;
-        if (cg_read(base + off, &v, 8)) {
-            snprintf(b, sizeof(b), "[指针] %s base+%#llx -> %#llx\n",
-                     ptrs[i].name, (unsigned long long)off, (unsigned long long)v);
-        } else {
-            snprintf(b, sizeof(b), "[指针] %s base+%#llx 读失败\n",
-                     ptrs[i].name, (unsigned long long)off);
-        }
-        if (0) log_write(b);
-        if (i == 0) uobjectarray = v;
-        if (i == 1) engine = v;
-        if (i == 2) worldOld = v;
-    }
-    // 诊断：UObjectArray 按两种布局验一下（多数是 1.26 把全局指针挪了）
-    uint64_t tuoaAddr = 0;      // 找到 TUObjectArray 结构体地址（+0 = Objects 指针）
-    {
-        uint64_t gaddr = base + (0x109a7b4c0ULL - 0x100000000ULL);
-        uint64_t chunks = 0;
-        uint32_t num = 0;
-        int fuObj = 0, tuObj = 0;
-        if (uobjectarray) {
-            fuObj = yh_objarray_check(uobjectarray, NULL);
-            tuObj = yh_tuobj_info(uobjectarray, &chunks, &num);
-        }
-        snprintf(b, sizeof(b), "[诊断] UObjectArray=%#llx fuobj_ok=%d tuobj_ok=%d\n",
-                 (unsigned long long)uobjectarray, fuObj, tuObj);
-        if (0) log_write(b);
-        if (tuObj) {
-            snprintf(b, sizeof(b), "[诊断] TUObjectArray 假设(值即指针): Objects=%#llx Num=%u\n",
-                     (unsigned long long)chunks, num);
-            if (0) log_write(b);
-            tuoaAddr = uobjectarray;
-        } else if (fuObj) {
-            uint64_t objs = 0; uint32_t n = 0;
-            if (cg_read(uobjectarray + 0x10, &objs, 8) && cg_read(uobjectarray + 0x24, &n, 4)) {
-                snprintf(b, sizeof(b), "[诊断] FUObjectArray 假设: Objects=%#llx Num=%u\n",
-                         (unsigned long long)objs, n);
-                if (0) log_write(b);
-            }
-            tuoaAddr = uobjectarray + 0x10;
-        } else {
-            // 或者全局处直接就是结构体（值读出来不像指针）
-            uint64_t c2 = 0; uint32_t n2 = 0;
-            if (yh_tuobj_info(gaddr, &c2, &n2)) {
-                snprintf(b, sizeof(b), "[诊断] 全局结构体 TUObjectArray: Objects=%#llx Num=%u\n",
-                         (unsigned long long)c2, n2);
-                if (0) log_write(b);
-                tuoaAddr = gaddr;
-            } else if (yh_tuobj_info(gaddr + 0x10, &c2, &n2)) {
-                snprintf(b, sizeof(b), "[诊断] 全局结构体 FUObjectArray: Objects=%#llx Num=%u\n",
-                         (unsigned long long)c2, n2);
-                if (0) log_write(b);
-                tuoaAddr = gaddr + 0x10;
-            }
-        }
-    }
-    (void)uobjectarray;
-    // ---- 1.26：用 IDA 特征码定位到的 GUObjectArray ----
-    // iOS_UEDumper 的 DeltaForce profile 的 idaPatterns 在 1.26 CodeV 的
-    // __text 里多处命中，ADRP/ADD 都指向镜像地址 0x10a09e200（base+0xa09e200），
-    // 即 FUObjectArray 全局；+0x10 是 ObjObjects（TUObjectArray）
-    {
-        tuoaAddr = 0;   // 旧 1.23 偏移推出来的值不可信，改用下面 1.26 特征码定位的结果
-        uint64_t goff = 0x10a09e200ULL - 0x100000000ULL;
-        uint64_t g = base + goff;
-        uint64_t gval = 0;
-        int gv_ok = cg_read(g, &gval, 8);
-        snprintf(b, sizeof(b), "[1.26] GUObjectArray base+%#llx -> [g]=%#llx\n",
-                 (unsigned long long)goff, (unsigned long long)gval);
-        log_write(b);
-        uint64_t cands[2] = { g + 0x10, 0 };
-        int nc = 1;
-        if (gv_ok && yh_heap_norm(gval, &gval)) cands[nc++] = gval + 0x10;
-        for (int ci = 0; ci < nc && !tuoaAddr; ci++) {
-            uint64_t c2 = 0; uint32_t n2 = 0;
-            int ok2 = yh_tuobj_info(cands[ci], &c2, &n2);
-            snprintf(b, sizeof(b), "[1.26] 试 TUObjectArray @%#llx -> ok=%d objects=%#llx Num=%u\n",
-                     (unsigned long long)cands[ci], ok2, (unsigned long long)c2, n2);
-            log_write(b);
-            if (ok2) tuoaAddr = cands[ci];
-        }
-    }
-    {
-        uint64_t evt = 0;
-        int eok = engine ? (cg_read(engine, &evt, 8) && yh_in_text_pac(evt)) : 0;
-        snprintf(b, sizeof(b), "[诊断] Engine=%#llx obj_ok=%d vt=%#llx\n",
-                 (unsigned long long)engine, eok, (unsigned long long)evt);
-        if (0) log_write(b);
-    }
-
-    // ---- World：先用旧偏移自校验，不行再从 UEngine 的 WorldContexts 取 ----
-    uint64_t world = 0, level = 0;
-    if (yh_world_check(worldOld, &level)) {
-        world = worldOld;
-        log_write("[World] 旧偏移通过自校验\n");
-    } else if (yh_is_heap(engine)) {
-        uint64_t wctx = 0;
-        uint32_t woff = 0, wslot = 0;
-        world = yh_world_from_engine(engine, &wctx, &woff, &wslot);
-        if (world) {
-            snprintf(b, sizeof(b), "[World] Engine+%#x 的 WorldContexts 给出 %#llx（元素内 +%#x）\n",
-                     woff, (unsigned long long)world, wslot);
-            log_write(b);
-            snprintf(b, sizeof(b), "[World] WorldContext=%#llx\n", (unsigned long long)wctx);
-            log_write(b);
-        }
-    }
-
-    if (!world) {
-        if (0) log_write("[World] 两份来源都没拿到，改走静态候选表\n");
-
-        // ---- 静态候选：CodeV 里被密集引用、且在加载后立刻被解引用的 __DATA 全局 ----
-        // 由离线扫描得到（ADRP+ADD/STR 目标命中数 + 解引用比例 + 调用点散布），
-        // 运行时只用结构证据判定，不改任何候选值。
-        static const uint32_t kGlobalCand[] = {
-            0xa06af48u, 0xa09bec0u, 0xa06fcfau, 0xa09beb0u,
-            0xa0a3fd0u, 0xa09bec8u, 0xa06af68u, 0x9dcc8a0u,
-            0xa06fa60u, 0xa09bf18u, 0xa09abb0u, 0xa09e210u,
-            0xa02a270u, 0xa06fd20u, 0xa0a3da0u, 0xa0a3ea0u,
-            0xa002340u, 0xa007080u, 0xa09e200u, 0xa0a3228u,
-            0x9e74810u, 0xa140ab8u, 0xa06fb00u, 0xa06fa80u,
-            0xa0a3fc8u, 0xa00ef90u, 0xa06fa30u, 0xa00c0f0u,
-            0xa06fa70u, 0xa0a3fb8u, 0xa0a3230u, 0xa06fd38u,
-            0xa0bbde4u, 0x9ff11a8u, 0xa06fd70u, 0xa0a3fb0u,
-            0x9ff115cu, 0xa130fd0u, 0xa0b8c00u, 0xa130f70u,
-            0xa007760u, 0xa00c150u, 0xa0a3214u, 0xa00ae60u,
-            0xa09af00u, 0xa0a2130u, 0xa09e070u, 0xa06fbc0u,
-            0xa002998u, 0xa0a3e54u, 0xa0a3ef0u, 0xa004540u,
-            0xa13de08u, 0xa0115b8u, 0xa09e378u, 0xa06fd08u,
-            0xa06fd00u, 0xa0a1868u, 0xa004520u, 0xa016228u,
-            0xa004570u, 0x9ffac40u, 0xa004560u, 0xa00c018u,
-            0xa0a3fa8u, 0xa06fd18u, 0xa09af10u, 0x9f80ab0u,
-            0xa015220u, 0xa12f648u, 0xa0078c8u, 0xa1588d0u,
-            0xa12ff20u, 0xa011b74u, 0xa011ba4u, 0xa015478u,
-            0xa0151f0u, 0xa09aae7u, 0xa015330u, 0xa06faa0u,
-            0x9e33a38u, 0xa00c030u, 0x9ec6cb0u, 0xa09c8a0u,
-            0xa0a1d08u, 0xa09ae88u, 0x9ff8538u, 0xa002348u,
-            0xa09aec8u, 0xa00c060u, 0xa0151e0u, 0x9eb65b8u,
-            0xa12e440u, 0xa139130u, 0xa0a1850u, 0xa00c0a8u,
-            0x9ff1280u, 0xa12ed70u, 0xa06fac0u, 0xa00c010u,
-            0xa13bb20u, 0xa12e0a0u, 0xa0a1a50u, 0xa011b64u,
-            0xa004530u, 0x9f2d888u, 0x9d77858u, 0xa09c4c8u,
-            0xa12a338u, 0xa06af58u, 0xa09cfb8u, 0xa09aaf8u,
-            0xa09c4a8u, 0xa06fb48u, 0xa12e270u, 0xa0b2858u,
-            0xa06fb80u, 0x9dc6908u, 0x9dc6f50u, 0xa09e830u,
-            0xa011c78u, 0xa0b8de8u, 0xa0106a8u, 0xa12eb78u,
-            0xa130f80u, 0xa142a00u, 0x9ff1370u, 0x9dc6d20u,
-            0x9dc6dd8u, 0x9ff1288u, 0x9d702f8u, 0xa0a1869u,
-            0x9df7c50u, 0xa007088u, 0xa010268u, 0xa131a40u,
-            0x9ebf3b8u, 0x9f51828u, 0x9cda170u, 0xa015348u,
-            0xa129c90u, 0x9d7c748u, 0xa09ae68u, 0xa0a14d8u,
-            0xa130fa0u, 0xa1138b0u, 0xa09c348u, 0xa09af80u,
-            0xa09af40u, 0x9d9c8f0u, 0x9ebd860u, 0xa0a1800u,
-            0xa0b8fb8u, 0xa0a3cc0u, 0xa007b80u, 0xa09ab50u,
-            0xa00c068u, 0x9ee5928u, 0x9ee6ca8u, 0x9ee8028u,
-            0x9ee93a8u, 0x9eea728u, 0x9eebaa8u, 0x9eece28u,
-            0x9eee1a8u, 0x9dd2a58u, 0xa09c270u, 0xa015338u,
-            0xa09aff8u, 0x9ebb748u, 0xa13de28u, 0xa00bfe8u,
-            0xa013ec0u, 0xa132f88u, 0xa00c058u, 0x9ff12c0u,
-            0xa12ff48u, 0xa0b0520u, 0x9ebbb98u, 0x9f51478u,
-            0xa004438u, 0xa132eb8u, 0xa12e438u, 0xa00d200u,
-            0x9df74e8u, 0x9dfe810u, 0x9dff3c8u, 0xa12e384u,
-            0xa12ed80u, 0xa00c050u, 0xa09aaedu, 0x9ff12a0u,
-            0xa06d6f0u, 0x9e33228u, 0xa0a14e8u, 0x9e4c268u,
-            0x9ff3418u, 0xa09af90u, 0x9e305e8u, 0xa131a48u,
-            0x9ff115du, 0xa09c290u, 0xa09c0d0u, 0x9e03ba8u,
-            0x9f379c8u, 0x9d77860u, 0xa09b150u, 0x9dc6f48u,
-            0xa010218u, 0xa0102a8u, 0x9ff12d0u, 0x9ffd6b8u,
-            0xa00c008u, 0xa130f78u, 0xa00f5c8u, 0xa1319dcu,
-            0xa06fb08u, 0xa114dc0u, 0xa0b8ef0u, 0x9da7548u,
-            0xa015df8u, 0xa1198c0u, 0xa12eab4u, 0xa157e88u,
-            0xa1588d8u, 0xa00b340u, 0xa00c040u, 0x9fc76f8u,
-            0x9ff12b0u, 0xa00cba0u, 0xa0b8ee8u, 0xa11feb0u,
-            0xa09aae8u, 0xa00b118u, 0xa0a442eu, 0xa010378u,
-            0xa06af84u, 0x9dded40u, 0xa130f90u, 0xa1425e8u,
-            0xa099f80u, 0x9f31600u, 0xa09e848u, 0xa0151d0u,
-            0xa12fdc0u, 0x9dafc50u, 0x9f18ab8u, 0xa13fa78u,
-            0x9e331d8u, 0xa06fae0u, 0xa0b96b8u, 0xa0106d8u,
-            0xa010d20u, 0x9fa7748u, 0xa00ae58u, 0xa09e1c8u,
-            0xa140400u, 0x9dc42c8u, 0x9dd80c8u, 0x9dfa0c0u,
-            0x9dfa0c8u, 0xa0a1860u, 0x9eb8e58u, 0xa0a3160u,
-            0xa079d88u, 0x9d70830u, 0xa09ca98u, 0xa0bc9b8u,
-            0x9d66bc0u, 0xa06fc48u, 0x9ebf3c0u, 0x9ebd110u,
-            0x9ec8da0u, 0xa06fb58u, 0xa00c0f8u, 0xa010220u,
-            0xa11fec8u, 0x9f31190u, 0x9d84ea0u, 0x9dfde98u,
-            0x9e5ca38u, 0xa09e178u, 0x9f2e770u, 0xa139138u,
-            0xa0045a0u, 0xa0a186au, 0x9dcc8a8u, 0xa12e370u,
-            0xa142598u, 0x9ff12f0u, 0xa0b8f18u, 0xa00bfd8u,
-            0xa010318u, 0xa09cac0u, 0xa0da5c0u, 0xa004580u,
-            0xa09c010u, 0xa09bff0u, 0x9df5918u, 0x9dfbf48u,
-            0x9e2fa60u, 0x9e2fa68u, 0xa12e750u, 0xa0079e8u,
-            0xa09c190u, 0x9df5910u, 0x9df89f8u, 0xa130fa8u,
-            0xa11bee0u, 0xa0a09c0u, 0xa12e3a0u, 0xa007ac8u,
-            0x9da86f8u, 0x9df7a68u, 0x9df7a70u, 0x9e5d2a8u,
-            0xa0029f8u, 0xa00c028u, 0xa09c0f0u, 0xa12e398u,
-            0x9dff370u, 0xa140050u, 0x9dbbf00u, 0xa00f688u,
-            0xa010388u, 0xa010678u, 0x9df92f0u, 0x9df92f8u,
-            0x9e00368u, 0x9e23348u, 0xa09af30u, 0xa0a3efcu,
-            0x9f30bd0u, 0x9f75298u, 0x9ff3420u, 0xa12e950u,
-            0xa0078e8u, 0xa007938u, 0xa12eda0u, 0xa00c020u,
-            0x9dff378u, 0x9dff3a8u, 0x9dff3f8u, 0x9dff3c0u,
-            0xa09ca70u, 0xa12e258u, 0xa140860u, 0x9ff12a8u,
-            0x9d99548u, 0x9da1b90u, 0x9dcb350u, 0x9dff580u,
-            0xa015e40u, 0xa0b96dcu, 0xa0bb3d0u, 0xa12f650u,
-            0xa140aa0u, 0x9ffa840u, 0xa099f90u, 0xa00ae20u,
-            0xa09aea8u, 0xa0a3cd4u, 0xa0b8fd8u, 0xa004550u,
-            0xa006fd0u, 0x9d8ffb0u, 0xa00bfb0u, 0xa09e778u,
-            0xa0a1274u, 0x9fbd988u, 0xa0029a0u, 0xa002ac8u,
-            0xa002b28u, 0x9e34e98u, 0xa0a3de8u, 0x9ec79e0u,
-            0xa140a98u, 0xa12e320u, 0xa00d390u, 0xa06fab0u,
-            0x9dffcd0u, 0x9dffcd8u, 0x9e31ca8u, 0x9ea3290u,
-            0x9f36c08u, 0x9f46678u, 0x9fb5510u, 0xa004590u,
-            0xa002a78u, 0xa002c18u, 0xa002bc8u, 0xa09cab4u,
-            0xa0102d8u, 0xa010860u, 0x9e747f8u, 0xa09c1f0u,
-            0xa1319e4u, 0x9df87e0u, 0x9df87e8u, 0xa09cab8u,
-            0x9ea5930u, 0xa0b8c18u, 0x9ecded0u, 0x9fa2718u,
-            0x9ff1ac8u, 0xa002ad8u, 0xa12ff40u, 0xa00e4a8u,
-            0x9ea55a8u, 0xa0bad58u, 0x9ff14b0u, 0xa138da0u,
-            0xa09ca90u, 0xa09c8a8u, 0xa0b8c28u, 0x9f2a570u,
-            0xa09aaf3u, 0xa0a3ef4u, 0xa015210u, 0xa09cb80u,
-            0xa12a0c8u, 0xa137164u, 0x9ff11e8u, 0x9ff2b78u,
-            0x9cda398u, 0x9cddb28u, 0x9d68870u, 0x9d68d50u,
-            0xa132ec4u, 0x9da96a8u, 0xa00cd34u, 0xa010298u,
-            0x9e02768u, 0x9e59d38u, 0x9e5ca70u, 0x9e6e3c8u,
-            0xa0a321cu, 0xa0b8fe0u, 0xa00bfb8u, 0x9da7950u,
-            0xa00cb98u, 0xa00f5d8u, 0x9df83d0u, 0xa09e370u,
-            0xa0bc998u, 0x9f18ac0u, 0x9f16d48u, 0xa12a370u,
-            0xa132f90u, 0x9fad760u, 0xa158e04u, 0x9db8f48u,
-            0xa12e38cu, 0xa157990u, 0x9dfec38u, 0x9e004f8u,
-            0xa1583a0u, 0xa016230u, 0xa0a19e0u, 0x9ebe720u,
-        };
-        uint64_t objArr = 0;
-        int nHeap = 0, nObj = 0, nArr = 0;
-        for (size_t i = 0; i < sizeof(kGlobalCand) / sizeof(kGlobalCand[0]) && !world && !objArr; i++) {
-            uint64_t slot = base + kGlobalCand[i];
-            uint64_t v = 0;
-            if (!cg_read(slot, &v, 8)) continue;
-            if (v < 0x280000000ULL || v >= 0x500000000ULL || (v & 7)) continue;
-            nHeap++;
-            snprintf(b, sizeof(b), "[候选] +%#llx -> %#llx\n",
-                     (unsigned long long)kGlobalCand[i], (unsigned long long)v);
-            if (0) log_write(b);
-
-            uint64_t vtb = 0;
-            int rdVt = cg_read(v, &vtb, 8);
-            uint64_t vtbx = rdVt ? xpaci(vtb) : 0;
-            int isObj = rdVt && yh_in_text_pac(vtb);
-            if (nHeap <= 5) {
-                snprintf(b, sizeof(b), "[诊断] 候选 %#llx: vt=%#llx xpaci=%#llx text=%d\n",
-                         (unsigned long long)v, (unsigned long long)vtb,
-                         (unsigned long long)vtbx, isObj);
-                if (0) log_write(b);
-            }
-            if (isObj) {
-                nObj++;
-                if (yh_world_check(v, &level)) {
-                    world = v;
-                    snprintf(b, sizeof(b), "[命中] 槽 +%#llx 是 World %#llx level=%#llx\n",
-                             (unsigned long long)kGlobalCand[i], (unsigned long long)v,
-                             (unsigned long long)level);
-                    if (0) log_write(b);
-                    break;
-                }
-                continue;
-            }
-            uint64_t chunks = 0;
-            if (yh_objarray_check(v, &chunks)) {
-                objArr = v;
-                nArr++;
-                snprintf(b, sizeof(b), "[命中] 槽 +%#llx 是 UObjectArray %#llx ObjObjects=%#llx\n",
-                         (unsigned long long)kGlobalCand[i], (unsigned long long)v,
-                         (unsigned long long)chunks);
-                if (0) log_write(b);
-            }
-        }
-        snprintf(b, sizeof(b), "[候选] 结束：堆值 %d 个，像对象 %d 个，对象数组 %d 个\n", nHeap, nObj, nArr);
-        if (0) log_write(b);
-
-        // 拿到对象数组就直接在里面找 World（元素 0x18，对象指针在 +0）
-        if (!world && objArr) {
-            uint64_t chunk0 = 0;
-            if (cg_read(objArr + 0x10, &chunk0, 8) && yh_is_heap(chunk0)) {
-                uint64_t items = 0;
-                if (cg_read(chunk0, &items, 8) && yh_is_heap(items)) {
-                    uint8_t it[0x80 * 0x18];
-                    if (cg_read(items, it, sizeof(it))) {
-                        for (int i = 0; i < 0x80 && !world; i++) {
-                            uint64_t o = yle64(it + i * 0x18);
-                            if (!o) continue;
-                            if (yh_world_check(o, &level)) {
-                                world = o;
-                                snprintf(b, sizeof(b), "[对象] 第 %d 个对象判为 World=%#llx\n", i, (unsigned long long)o);
-                                log_write(b);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 候选表没中，用 UObjectArray 按结构自校验找 World（不依赖写死偏移）
-        if (!world && tuoaAddr) {
-            uint64_t lvl2 = 0;
-            uint32_t scanned = 0;
-            uint64_t w2 = yh_world_from_tuobjectarray(tuoaAddr, &lvl2, &scanned);
-            if (w2) {
-                world = w2;
-                level = lvl2;
-                snprintf(b, sizeof(b), "[命中] UObjectArray 里找到 World=%#llx level=%#llx（扫了 %u 个）\n",
-                         (unsigned long long)world, (unsigned long long)level, scanned);
-                log_write(b);
-            }
-        }
-
-        // 最后兜底：扫 __DATA 段的全局指针
-        if (!world) {
-            uint64_t lv3 = 0, slot3 = 0;
-            uint64_t w3 = yh_world_from_dataseg(&lv3, &slot3);
-            if (w3) {
-                world = w3;
-                level = lv3;
-                snprintf(b, sizeof(b), "[命中] 全局扫描找到 World=%#llx level=%#llx 槽=%#llx（base+%#llx）\n",
-                         (unsigned long long)world, (unsigned long long)level,
-                         (unsigned long long)slot3, (unsigned long long)(slot3 - base));
-                log_write(b);
-            }
-        }
-
-        if (!world) {
-            uint64_t rp = 0, rf = 0;
-            rc_read_stats(&rp, &rf);
-            snprintf(b, sizeof(b), "[World] 候选表里没有命中（页=%llu 失败=%llu）\n",
-                     (unsigned long long)rp, (unsigned long long)rf);
-            log_write(b);
-            return 0;
-        }
-    }
-
-    snprintf(b, sizeof(b), "[世界] World=%#llx PersistentLevel=%#llx\n",
-             (unsigned long long)world, (unsigned long long)level);
-    log_write(b);
-
-    if (tuoaAddr) yh_class_histogram(tuoaAddr);
-    if (tuoaAddr) {
-        uint64_t wcls = 0;
-        if (cg_read(world + 0x10, &wcls, 8) && wcls) yh_world_siblings(tuoaAddr, wcls);
-        uint64_t lcls = 0;
-        if (cg_read(level + 0x10, &lcls, 8) && lcls) yh_level_instances(tuoaAddr, lcls);
-        yh_scan_obj_arrays(tuoaAddr);
-    }
-
-    // ---- 诊断：dump World / Level / NetDriver 头部，方便对照 1.26 的结构 ----
-    {
-        uint64_t buf[32] = {0};
-        if (cg_read(world, buf, sizeof(buf))) {
-            for (int i = 0; i < 32; i += 4) {
-                snprintf(b, sizeof(b), "[Wd] +%02x: %#llx %#llx %#llx %#llx\n", i * 8,
-                         (unsigned long long)buf[i], (unsigned long long)buf[i + 1],
-                         (unsigned long long)buf[i + 2], (unsigned long long)buf[i + 3]);
-                if (0) log_write(b);
-            }
-        }
-        if (cg_read(level, buf, sizeof(buf))) {
-            for (int i = 0; i < 32; i += 4) {
-                snprintf(b, sizeof(b), "[Ld] +%02x: %#llx %#llx %#llx %#llx\n", i * 8,
-                         (unsigned long long)buf[i], (unsigned long long)buf[i + 1],
-                         (unsigned long long)buf[i + 2], (unsigned long long)buf[i + 3]);
-                if (0) log_write(b);
-            }
-        }
-        // 0x100 ~ 0x200：World 的 GameState(1.25 SDK +0x1C0) 等字段在这里
-        {
-            uint64_t w2[32] = {0};
-            if (cg_read(world + 0x100, w2, sizeof(w2))) {
-                for (int i = 0; i < 32; i += 4) {
-                    snprintf(b, sizeof(b), "[Wd2] +%03x: %#llx %#llx %#llx %#llx\n", 0x100 + i * 8,
-                             (unsigned long long)w2[i], (unsigned long long)w2[i + 1],
-                             (unsigned long long)w2[i + 2], (unsigned long long)w2[i + 3]);
-                    if (0) log_write(b);
-                }
-            }
-            if (cg_read(level + 0x100, w2, sizeof(w2))) {
-                for (int i = 0; i < 32; i += 4) {
-                    snprintf(b, sizeof(b), "[Ld2] +%03x: %#llx %#llx %#llx %#llx\n", 0x100 + i * 8,
-                             (unsigned long long)w2[i], (unsigned long long)w2[i + 1],
-                             (unsigned long long)w2[i + 2], (unsigned long long)w2[i + 3]);
-                    if (0) log_write(b);
-                }
-            }
-        }
-        uint64_t nd0 = 0;
-        if (cg_read(world + 0x38, &nd0, 8) && nd0) {
-            uint64_t nvt = 0;
-            int nok = cg_read(nd0, &nvt, 8) && yh_in_text_pac(nvt);
-            snprintf(b, sizeof(b), "[Nd] ptr=%#llx vt=%#llx obj_ok=%d\n",
-                     (unsigned long long)nd0, (unsigned long long)nvt, nok);
-            if (0) log_write(b);
-            if (nok) {
-                uint64_t nb[8] = {0};
-                if (cg_read(nd0, nb, sizeof(nb))) {
-                    snprintf(b, sizeof(b), "[Nd] +00: %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n",
-                             (unsigned long long)nb[0], (unsigned long long)nb[1],
-                             (unsigned long long)nb[2], (unsigned long long)nb[3],
-                             (unsigned long long)nb[4], (unsigned long long)nb[5],
-                             (unsigned long long)nb[6], (unsigned long long)nb[7]);
-                    if (0) log_write(b);
-                }
-            }
-        }
-    }
-
-    // ---- Actors ----
-    uint32_t actOff = 0, actCnt = 0;
-    uint64_t actPtr = 0;
-    int actMode = 0;    // 1 = 直接对象指针数组；2 = NetDriver 条目数组（stride 0x10，actor 在 entry+0x48）
-    if (yh_actors_from_level(level, &actOff, &actPtr, &actCnt)) {
-        actMode = 1;
-        snprintf(b, sizeof(b), "[世界] Actors level+%#x ptr=%#llx count=%u\n",
-                 actOff, (unsigned long long)actPtr, actCnt);
-        log_write(b);
-    }
-    if (!actMode) {
-        // 1.25 SDK: UWorld::WorldActorsArray = 0x98, Count = 0xA0；范围放宽到 0x200
-        for (uint32_t o = 0x28; o <= 0x900; o += 8) {
-            uint64_t arr = 0; uint32_t cnt = 0;
-            if (yh_obj_array_header(world + o, &arr, &cnt)) {
-                actOff = o; actPtr = arr; actCnt = cnt; actMode = 1;
-                snprintf(b, sizeof(b), "[世界] World+%#x 直接对象数组 ptr=%#llx count=%u\n",
-                         actOff, (unsigned long long)actPtr, actCnt);
-                log_write(b);
-                break;
-            }
-        }
-    }
-    if (1) {
-        // world 上世界数组 near-miss 诊断（cnt>=1 且首元素是对象就记；不管 level 有没有命中都跑）
-        int nlog = 0;
-        for (uint32_t o = 0x28; o <= 0x900 && nlog < 6; o += 8) {
-            uint64_t ptr = 0; uint32_t cnt = 0;
-            if (!cg_read(world + o, &ptr, 8) || !cg_read(world + o + 8, &cnt, 4)) continue;
-            if (!yh_is_heap(ptr) || cnt == 0 || cnt > 4096) continue;
-            uint64_t h = 0;
-            if (!cg_read(ptr, &h, 8)) continue;
-            if (!h || !yh_obj_ok(h)) continue;
-            nlog++;
-            uint64_t hcls = 0, hname = 0;
-            cg_read(h + 0x10, &hcls, 8);
-            cg_read(h + 0x18, &hname, 8);
-            snprintf(b, sizeof(b), "[WdArray] +%#x ptr=%#llx cnt=%u head0=%#llx cls=%#llx name=%#llx\n",
-                     o, (unsigned long long)ptr, cnt, (unsigned long long)h,
-                     (unsigned long long)hcls, (unsigned long long)hname);
-            log_write(b);
-        }
-    }
-    if (!actMode) {
-        uint64_t nd = 0;
-        int ndok = cg_read(world + 0x38, &nd, 8) && yh_heap_norm(nd, &nd);
-        if (ndok) {
-            snprintf(b, sizeof(b), "[世界] NetDriver=%#llx\n", (unsigned long long)nd);
-            log_write(b);
-            for (uint32_t o = 0; o < 0x1000; o += 8) {
-                uint64_t arr = 0; uint32_t cnt = 0;
-                if (yh_actor_entry_header(nd + o, &arr, &cnt)) {
-                    actOff = o; actPtr = arr; actCnt = cnt; actMode = 2;
-                    snprintf(b, sizeof(b), "[世界] NetDriver+%#x 条目数组 ptr=%#llx count=%u\n",
-                             actOff, (unsigned long long)actPtr, actCnt);
-                    log_write(b);
-                    break;
-                }
-            }
-            if (!actMode) {
-                // 也可能是直接对象指针数组
-                for (uint32_t o = 0; o < 0x1000; o += 8) {
-                    uint64_t arr = 0; uint32_t cnt = 0;
-                    if (yh_obj_array_header(nd + o, &arr, &cnt)) {
-                        actOff = o; actPtr = arr; actCnt = cnt; actMode = 1;
-                        snprintf(b, sizeof(b), "[世界] NetDriver+%#x 直接对象数组 ptr=%#llx count=%u\n",
-                                 actOff, (unsigned long long)actPtr, actCnt);
-                        log_write(b);
-                        break;
-                    }
-                }
-            }
-        } else {
-            snprintf(b, sizeof(b), "[世界] World+0x38 不是 NetDriver（%#llx）\n", (unsigned long long)nd);
-            log_write(b);
-        }
-    }
-    if (!actMode) {
-        log_write("[世界] 没找到 Actors（level 0x28~0x1200 / world 0x28~0x900 / NetDriver 两种数组 0~0x1000 都试过）\n");
-        return 0;
-    }
-
-    uint32_t limit = actCnt;
-    if (limit > 400) limit = 400;
-    uint64_t *actors = calloc(limit, sizeof(uint64_t));
-    if (!actors) return 0;
-    if (actMode == 1) {
-        if (!cg_read(actPtr, actors, (uint64_t)limit * 8)) {
-            log_write("[世界] 读 Actors 数组失败\n");
-            free(actors);
-            return 0;
-        }
-    } else {
-        uint32_t ok = 0;
-        for (uint32_t i = 0; i < limit; i++) {
-            uint64_t e = 0, act = 0;
-            if (!cg_read(actPtr + (uint64_t)i * 0x10, &e, 8) || !yh_is_heap(e)) continue;
-            if (!cg_read(e + 0x48, &act, 8) || !yh_obj_ok(act)) continue;
-            actors[i] = act;
-            ok++;
-        }
-        snprintf(b, sizeof(b), "[世界] 从条目数组解出 %u 个 actor\n", ok);
-        log_write(b);
-    }
-
-    // 看看 actors 列表里的对象到底长啥样（类、FName 索引）
-    for (uint32_t i = 0; i < limit && i < 4; i++) {
-        uint64_t o = actors[i];
-        if (!o) continue;
-        uint64_t vt = 0, cls = 0, nm = 0, f30 = 0;
-        cg_read(o, &vt, 8);
-        cg_read(o + 0x10, &cls, 8);
-        cg_read(o + 0x18, &nm, 8);
-        cg_read(o + 0x30, &f30, 8);
-        snprintf(b, sizeof(b), "[Actor] #%u o=%#llx vt=%#llx cls=%#llx name=%#llx +30=%#llx\n",
-                 i, (unsigned long long)o, (unsigned long long)vt, (unsigned long long)cls,
-                 (unsigned long long)nm, (unsigned long long)f30);
-        log_write(b);
-    }
-
-    // ---- 相机：WorldContext -> GameInstance -> LocalPlayers -> PC -> PCM（全是 SDK 结构偏移）----
-    uint64_t pcm = 0, pc = 0, lp = 0, gi = 0, wctx = 0;
-    if (yh_is_heap(engine)) {
-        uint32_t woff = 0, wslot = 0;
-        uint64_t w2 = yh_wctx_for_world(engine, world, &wctx, &woff, &wslot);
-        if (w2 && wctx) {
-            snprintf(b, sizeof(b), "[相机链] WorldContext=0x%llx（Engine+%#x，元素内 +%#x）\n",
-                     (unsigned long long)wctx, woff, wslot);
-            log_write(b);
-        }
-    }
-    if (wctx) {
-        // FWorldContext::OwningGameInstance = 0x218
-        if (!cg_read(wctx + 0x218, &gi, 8) || !yh_is_heap(gi)) gi = 0;
-        snprintf(b, sizeof(b), "[相机链] GameInstance=%#llx\n", (unsigned long long)gi);
-        log_write(b);
-    }
-    if (gi) {
-        uint64_t lpArr = 0;
-        uint32_t lpNum = 0;
-        // UGameInstance::LocalPlayers = 0x38
-        if (cg_read(gi + 0x38, &lpArr, 8) && cg_read(gi + 0x40, &lpNum, 4) &&
-            yh_is_heap(lpArr) && lpNum >= 1 && lpNum <= 8) {
-            // UPlayer::PlayerController = 0x30，APlayerController::PlayerCameraManager = 0x360
-            if (cg_read(lpArr, &lp, 8) && yh_is_heap(lp) &&
-                cg_read(lp + 0x30, &pc, 8) && yh_is_heap(pc) &&
-                cg_read(pc + 0x360, &pcm, 8) && yh_is_heap(pcm)) {
-                snprintf(b, sizeof(b), "[相机链] LocalPlayer=%#llx PC=%#llx PCM=%#llx\n",
-                         (unsigned long long)lp, (unsigned long long)pc, (unsigned long long)pcm);
-                log_write(b);
-            } else {
-                snprintf(b, sizeof(b), "[相机链] LocalPlayer/PC/PCM 有一环是空（lp=%#llx pc=%#llx pcm=%#llx）\n",
-                         (unsigned long long)lp, (unsigned long long)pc, (unsigned long long)pcm);
-                log_write(b);
-            }
-        } else {
-            snprintf(b, sizeof(b), "[相机链] GameInstance.LocalPlayers 读不出（arr=%#llx num=%u）\n",
-                     (unsigned long long)lpArr, lpNum);
-            log_write(b);
-        }
-    }
-
-    // ---- 相机 POV ----
-    float loc[3], rot[3], fov = 0;
-    int gotPov = 0;
-    if (pcm) {
-        gotPov = yh_pov_ok(pcm + 0x340 + 0x10, loc, rot, &fov);
-        if (!gotPov) gotPov = yh_pov_ok(pcm + 0x950 + 0x10, loc, rot, &fov);
-    }
-
-    // ---- 兜底：只探前 32 个 actor 的 +0xB0（SGCameraManager），控制映射次数 ----
-    uint64_t local = 0;
-    if (!gotPov) {
-        uint32_t scanN = limit < 32 ? limit : 32;
-        for (uint32_t i = 0; i < scanN; i++) {
-            uint64_t q = 0;
-            if (!actors[i]) continue;
-            if (!cg_read(actors[i] + 0xB0, &q, 8) || !yh_is_heap(q)) continue;
-            if (!yh_pov_ok(q + 0x340 + 0x10, loc, rot, &fov)) continue;
-            local = actors[i];
-            pcm = q;
-            gotPov = 1;
-            snprintf(b, sizeof(b), "[本地] actor=%#llx（第 %u 个）cameraMgr=%#llx\n",
-                     (unsigned long long)local, i, (unsigned long long)pcm);
-            log_write(b);
+    char found[512] = {0};
+    while ((de = readdir(da))) {
+        if (de->d_name[0] == '.') continue;
+        n++;
+        char meta[700];
+        snprintf(meta, sizeof(meta), "%s/%s/.com.apple.mobile_container_manager.metadata.plist", base, de->d_name);
+        int fd = open(meta, O_RDONLY);
+        if (fd < 0) continue;
+        char mb[4096];
+        ssize_t r = read(fd, mb, sizeof(mb) - 1);
+        close(fd);
+        if (r <= 0) continue;
+        mb[r] = 0;
+        if (strstr(mb, "com.tencent.tmgp.codev")) {
+            snprintf(found, sizeof(found), "%s/%s", base, de->d_name);
             break;
         }
-        if (!gotPov) {
-            snprintf(b, sizeof(b), "[本地] 前 %u 个 actor 里没有带相机的\n", scanN);
+    }
+    closedir(da);
+    snprintf(b, sizeof(b), "[沙盒] Data/Application 扫了 %d 个容器，codev=%s\n",
+             n, found[0] ? found : "(未找到)");
+    log_write(b);
+
+    if (found[0]) {
+        char pk[800];
+        snprintf(pk, sizeof(pk), "%s/Documents/CodeV/Saved/Paks", found);
+        DIR *dp = opendir(pk);
+        if (!dp) {
+            snprintf(b, sizeof(b), "[沙盒] 打不开 %s errno=%d\n", pk, errno);
+            log_write(b);
+        } else {
+            int np = 0;
+            struct dirent *pe;
+            while ((pe = readdir(dp))) {
+                if (pe->d_name[0] == '.') continue;
+                np++;
+                if (np <= 12) {
+                    char f2[1000];
+                    struct stat st;
+                    snprintf(f2, sizeof(f2), "%s/%s", pk, pe->d_name);
+                    if (stat(f2, &st) == 0)
+                        snprintf(b, sizeof(b), "[沙盒] pak: %s  size=%lld  mtime=%ld\n",
+                                 pe->d_name, (long long)st.st_size, (long)st.st_mtime);
+                    else
+                        snprintf(b, sizeof(b), "[沙盒] pak: %s (stat 失败)\n", pe->d_name);
+                    log_write(b);
+                }
+            }
+            closedir(dp);
+            snprintf(b, sizeof(b), "[沙盒] Paks 目录共 %d 个文件\n", np);
             log_write(b);
         }
     }
-
-    if (gotPov) {
-        snprintf(b, sizeof(b), "[相机] POV=%#llx loc=(%.1f, %.1f, %.1f) rot=(%.2f, %.2f, %.2f) fov=%.1f\n",
-                 (unsigned long long)(pcm + 0x340 + 0x10),
-                 loc[0], loc[1], loc[2], rot[0], rot[1], rot[2], fov);
-        log_write(b);
-    }
-
-    free(actors);
-
-    uint64_t rdPages = 0, rdFails = 0;
-    rc_read_stats(&rdPages, &rdFails);
-    snprintf(b, sizeof(b), "[读统计] 页=%llu 失败=%llu\n",
-             (unsigned long long)rdPages, (unsigned long long)rdFails);
-    log_write(b);
     return 0;
 }
 
