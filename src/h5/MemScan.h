@@ -257,7 +257,7 @@ class JJMemoryEngine
         NSLog(@"stack=%p %x => %p", stack_addr, stack_size, stack_end);
         
         {
-            int maxn = 8192;
+            int maxn = 65536;
             uint64_t *rb = (uint64_t*)malloc(sizeof(uint64_t) * maxn);
             uint64_t *rs = (uint64_t*)malloc(sizeof(uint64_t) * maxn);
             int nr = (rb && rs) ? h5kr_regions(rb, rs, maxn) : 0;

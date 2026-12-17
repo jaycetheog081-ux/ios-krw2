@@ -65,6 +65,7 @@ bool h5kr_set_target_pid(int pid)
         log_write(lb);
         return false;
     }
+    cg_set_soft_scan();   // 读页失败别停用整条通道（H5GG 会读很多无效页）
     return true;
 }
 
