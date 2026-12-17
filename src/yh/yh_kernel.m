@@ -746,7 +746,21 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
                      (unsigned long long)hcls, (unsigned long long)hname);
             log_write(nb);
         }
-        if (good < 1) continue;
+        if (good < 1) {
+            if (cnt >= 5) {
+                uint64_t raw[8] = {0};
+                if (cg_read(ptr, raw, sizeof(raw))) {
+                    char rb[320];
+                    snprintf(rb, sizeof(rb), "[LdRaw] +%#x: %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n",
+                             o, (unsigned long long)raw[0], (unsigned long long)raw[1],
+                             (unsigned long long)raw[2], (unsigned long long)raw[3],
+                             (unsigned long long)raw[4], (unsigned long long)raw[5],
+                             (unsigned long long)raw[6], (unsigned long long)raw[7]);
+                    log_write(rb);
+                }
+            }
+            continue;
+        }
         // 记下 count 最大的那个候选（真 Actors 数组元素应该最多）
         if (!found || cnt > bestCnt) { found = 1; bestOff = o; bestPtr = ptr; bestCnt = cnt; }
     }
@@ -768,7 +782,7 @@ static void yh_class_histogram(uint64_t t)
     const uint64_t itemSize = 0x18;
     uint8_t *items = malloc((size_t)batch * itemSize);
     if (!items) return;
-    enum { MAXC = 1024 };
+    enum { MAXC = 4096 };
     static uint64_t clsArr[MAXC];
     static uint32_t cntArr[MAXC];
     static uint64_t sampArr[MAXC];
@@ -825,6 +839,24 @@ static void yh_class_histogram(uint64_t t)
         snprintf(lb, sizeof(lb), "[类榜] %d) cls=%#llx 数量=%u 样本=%#llx +30=%#llx\n",
                  i, (unsigned long long)clsArr[k], cntArr[k],
                  (unsigned long long)sampArr[k], (unsigned long long)f30);
+        log_write(lb);
+    }
+    if (n >= MAXC) {
+        snprintf(lb, sizeof(lb), "[类榜] 警告：类表已满 %d（还有类没统计到）\n", MAXC);
+        log_write(lb);
+    }
+    // 数量 2~30 的小类（10 个机器人那种群组应该在里），顺带看看样本对象 +0x28~0x48 的字段
+    int m2 = 0;
+    for (int k = 0; k < n && m2 < 24; k++) {
+        if (cntArr[k] < 2 || cntArr[k] > 30) continue;
+        m2++;
+        uint64_t s = sampArr[k];
+        uint64_t q[5] = {0};
+        cg_read(s + 0x28, q, sizeof(q));
+        snprintf(lb, sizeof(lb), "[类榜小] cls=%#llx 数量=%u 样本=%#llx +28=%#llx +30=%#llx +38=%#llx +40=%#llx +48=%#llx\n",
+                 (unsigned long long)clsArr[k], cntArr[k], (unsigned long long)s,
+                 (unsigned long long)q[0], (unsigned long long)q[1],
+                 (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
         log_write(lb);
     }
 }
