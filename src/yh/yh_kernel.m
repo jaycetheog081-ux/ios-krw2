@@ -733,12 +733,15 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
         for (uint32_t i = 0; i < probe; i++) {
             if (head[i] && yh_obj_ok(head[i])) good++;
         }
-        if (good < 2) {
+        if (good < 1) {
             if (nearLog < 8) {
                 nearLog++;
-                char nb[200];
-                snprintf(nb, sizeof(nb), "[LdArray] +%#x ptr=%#llx cnt=%u good=%d head0=%#llx\n",
-                         o, (unsigned long long)ptr, cnt, good, (unsigned long long)head[0]);
+                char nb[220];
+                uint64_t hcls = 0, hname = 0;
+                if (head[0]) { cg_read(head[0] + 0x10, &hcls, 8); cg_read(head[0] + 0x18, &hname, 8); }
+                snprintf(nb, sizeof(nb), "[LdArray] +%#x ptr=%#llx cnt=%u good=%d head0=%#llx cls=%#llx name=%#llx\n",
+                         o, (unsigned long long)ptr, cnt, good, (unsigned long long)head[0],
+                         (unsigned long long)hcls, (unsigned long long)hname);
                 log_write(nb);
             }
             continue;
@@ -1281,6 +1284,26 @@ int yh_probe_target(const char *name) {
         }
     }
     if (!actMode) {
+        // world 上世界数组 near-miss 诊断（cnt>=1 且首元素是对象就记）
+        int nlog = 0;
+        for (uint32_t o = 0x28; o <= 0x900 && nlog < 6; o += 8) {
+            uint64_t ptr = 0; uint32_t cnt = 0;
+            if (!cg_read(world + o, &ptr, 8) || !cg_read(world + o + 8, &cnt, 4)) continue;
+            if (!yh_is_heap(ptr) || cnt == 0 || cnt > 4096) continue;
+            uint64_t h = 0;
+            if (!cg_read(ptr, &h, 8)) continue;
+            if (!h || !yh_obj_ok(h)) continue;
+            nlog++;
+            uint64_t hcls = 0, hname = 0;
+            cg_read(h + 0x10, &hcls, 8);
+            cg_read(h + 0x18, &hname, 8);
+            snprintf(b, sizeof(b), "[WdArray] +%#x ptr=%#llx cnt=%u head0=%#llx cls=%#llx name=%#llx\n",
+                     o, (unsigned long long)ptr, cnt, (unsigned long long)h,
+                     (unsigned long long)hcls, (unsigned long long)hname);
+            log_write(b);
+        }
+    }
+    if (!actMode) {
         uint64_t nd = 0;
         int ndok = cg_read(world + 0x38, &nd, 8) && yh_heap_norm(nd, &nd);
         if (ndok) {
@@ -1315,7 +1338,7 @@ int yh_probe_target(const char *name) {
         }
     }
     if (!actMode) {
-        log_write("[世界] 没找到 Actors（level 0x28~0x600 / world 0x28~0x900 / NetDriver 两种数组 0~0x1000 都试过）\n");
+        log_write("[世界] 没找到 Actors（level 0x28~0x1200 / world 0x28~0x900 / NetDriver 两种数组 0~0x1000 都试过）\n");
         return 0;
     }
 
