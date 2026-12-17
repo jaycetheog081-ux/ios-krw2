@@ -880,6 +880,56 @@ static void yh_class_histogram(uint64_t t)
     }
 }
 
+// 找出所有和 world 同类的对象（其它 World 实例），打印各自关键字段
+static void yh_world_siblings(uint64_t t, uint64_t worldCls)
+{
+    uint64_t chunks = 0; uint32_t num = 0;
+    if (!yh_tuobj_info(t, &chunks, &num)) return;
+    const uint32_t per = 0x10000, batch = 256;
+    const uint64_t itemSize = 0x18;
+    uint8_t *items = malloc((size_t)batch * itemSize);
+    if (!items) return;
+    int cnt = 0;
+    char lb[280];
+    for (uint32_t c = 0; (uint64_t)c * per < num; c++) {
+        uint64_t chunkPtr = 0;
+        if (!cg_read(chunks + (uint64_t)c * 8, &chunkPtr, 8)) break;
+        chunkPtr = yh_norm_ptr(chunkPtr);
+        if (!yh_is_heap(chunkPtr)) break;
+        uint32_t remain = num - c * per;
+        uint32_t cn = remain < per ? remain : per;
+        for (uint32_t i = 0; i < cn; i += batch) {
+            uint32_t nn = cn - i < batch ? cn - i : batch;
+            if (!cg_read(chunkPtr + (uint64_t)i * itemSize, items, (uint64_t)nn * itemSize)) break;
+            for (uint32_t j = 0; j < nn; j++) {
+                uint64_t o = yle64(items + (size_t)j * itemSize);
+                if (!o || !yh_is_heap(o)) continue;
+                uint64_t cls = 0;
+                if (!cg_read(o + 0x10, &cls, 8) || cls != worldCls) continue;
+                cnt++;
+                if (cnt <= 12) {
+                    uint64_t f30 = 0, f38 = 0, f40 = 0, f48 = 0, f98 = 0, fa0 = 0, f1c0 = 0;
+                    cg_read(o + 0x30, &f30, 8);
+                    cg_read(o + 0x38, &f38, 8);
+                    cg_read(o + 0x40, &f40, 8);
+                    cg_read(o + 0x48, &f48, 8);
+                    cg_read(o + 0x98, &f98, 8);
+                    cg_read(o + 0xA0, &fa0, 8);
+                    cg_read(o + 0x1C0, &f1c0, 8);
+                    snprintf(lb, sizeof(lb), "[世界群] #%d o=%#llx +30=%#llx +38=%#llx +40=%#llx +48=%#llx 98=%#llx A0=%#llx 1C0=%#llx\n",
+                             cnt, (unsigned long long)o, (unsigned long long)f30,
+                             (unsigned long long)f38, (unsigned long long)f40, (unsigned long long)f48,
+                             (unsigned long long)f98, (unsigned long long)fa0, (unsigned long long)f1c0);
+                    log_write(lb);
+                }
+            }
+        }
+    }
+    free(items);
+    snprintf(lb, sizeof(lb), "[世界群] 同类世界共 %d 个\n", cnt);
+    log_write(lb);
+}
+
 #pragma mark 探测主流程
 
 int yh_probe_target(const char *name) {
@@ -1327,6 +1377,10 @@ int yh_probe_target(const char *name) {
     log_write(b);
 
     if (tuoaAddr) yh_class_histogram(tuoaAddr);
+    if (tuoaAddr) {
+        uint64_t wcls = 0;
+        if (cg_read(world + 0x10, &wcls, 8) && wcls) yh_world_siblings(tuoaAddr, wcls);
+    }
 
     // ---- 诊断：dump World / Level / NetDriver 头部，方便对照 1.26 的结构 ----
     {
