@@ -87,7 +87,17 @@ void log_load_tail(int maxLines) {
 
 static char line_buf[LOG_LINE_SIZE];
 static int  line_pos = 0;
+int g_log_quiet = 0;
+
+static int log_is_noisy(const char *m) {
+    return !strncmp(m, "[+]", 3) || !strncmp(m, "[i]", 3) || !strncmp(m, "[*]", 3) ||
+           !strncmp(m, "[leak]", 6) || !strncmp(m, "[kex]", 5) ||
+           !strncmp(m, "[ds] enter", 10) || !strncmp(m, "[ds] kexploit rc", 16) ||
+           !strncmp(m, "early_kread64", 13) || !strncmp(m, "win??", 5);
+}
+
 void log_write(const char *msg) {
+    if (g_log_quiet && log_is_noisy(msg)) return;
     pthread_mutex_lock(&log_mutex);
     
     while (*msg) {

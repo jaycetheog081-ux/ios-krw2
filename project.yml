@@ -33,6 +33,8 @@ targets:
         excludes:
           - cli/**
       - path: third_party/darksword/XPF/external/ChOma/src
+      - path: res
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.iokrw2

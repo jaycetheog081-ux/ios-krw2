@@ -1188,6 +1188,97 @@ int yh_probe_target(const char *name) {
     return 0;
 }
 
+// 找 codev 的 Data 容器（读 metadata.plist 里的 bundle id）
+static int yh_find_codev_container(char *out, size_t outsz)
+{
+    const char *base = "/var/mobile/Containers/Data/Application";
+    DIR *da = opendir(base);
+    if (!da) return -1;
+    struct dirent *de;
+    int ok = 0;
+    while ((de = readdir(da))) {
+        if (de->d_name[0] == '.') continue;
+        char meta[700];
+        snprintf(meta, sizeof(meta), "%s/%s/.com.apple.mobile_container_manager.metadata.plist", base, de->d_name);
+        int fd = open(meta, O_RDONLY);
+        if (fd < 0) continue;
+        char mb[4096];
+        ssize_t r = read(fd, mb, sizeof(mb) - 1);
+        close(fd);
+        if (r <= 0) continue;
+        mb[r] = 0;
+        if (strstr(mb, "com.tencent.tmgp.codev")) {
+            snprintf(out, outsz, "%s/%s", base, de->d_name);
+            ok = 1;
+            break;
+        }
+    }
+    closedir(da);
+    return ok ? 0 : -1;
+}
+
+// useEsp=1 写内透 pak；useEsp=0 写回原厂 pak（都写到同一个目标文件）
+int yh_pak_apply(int useEsp)
+{
+    char b[512];
+    extern int patch_sandbox_ext(void);
+    extern int check_sandbox_var_rw(void);
+
+    if (check_sandbox_var_rw() != 0) {
+        patch_sandbox_ext();
+    }
+    int chk = check_sandbox_var_rw();
+    if (chk != 0) {
+        log_write("[沙盒] 逃逸失败\n");
+        return -1;
+    }
+
+    char cont[512] = {0};
+    if (yh_find_codev_container(cont, sizeof(cont)) != 0) {
+        log_write("[文件] 没找到 codev 容器\n");
+        return -2;
+    }
+
+    char target[800];
+    snprintf(target, sizeof(target), "%s/Documents/CodeV/Saved/Paks/patch_1.26.0.3670_game_No3.ios.pak", cont);
+
+    NSString *res = useEsp ? @"pak_esp" : @"pak_orig";
+    NSString *src = [[NSBundle mainBundle] pathForResource:res ofType:@"pak"];
+    if (!src) {
+        log_write("[文件] 缺少内置 pak\n");
+        return -3;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:src];
+    if (!data || data.length == 0) {
+        log_write("[文件] 读内置 pak 失败\n");
+        return -4;
+    }
+
+    BOOL ok = [data writeToFile:[NSString stringWithUTF8String:target] atomically:NO];
+    if (!ok) {
+        snprintf(b, sizeof(b), "[文件] 写入失败 errno=%d\n", errno);
+        log_write(b);
+        return -5;
+    }
+
+    // 时间改回原厂下发时间 2026-12-15 12:37:03 (CST) = 1797309423
+    struct timespec ts[2];
+    ts[0].tv_sec = 1797309423; ts[0].tv_nsec = 0;
+    ts[1].tv_sec = 1797309423; ts[1].tv_nsec = 0;
+    utimensat(AT_FDCWD, target, ts, 0);
+    chmod(target, 0644);
+
+    struct stat st;
+    if (stat(target, &st) == 0) {
+        snprintf(b, sizeof(b), "[文件] %s OK  size=%lld  mtime=%ld\n",
+                 useEsp ? "内透" : "原厂", (long long)st.st_size, (long)st.st_mtime);
+        log_write(b);
+        return 0;
+    }
+    log_write("[文件] 校验失败\n");
+    return -6;
+}
+
 #pragma mark - ds_* 包装
 
 void yh_on_kernel_ready(uint64_t base, uint64_t slide) {

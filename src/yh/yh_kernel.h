@@ -46,6 +46,7 @@ void     ds_set_progress_callback(ds_progress_cb cb);
 void     ds_set_log_callback(ds_progress_cb cb);
 
 int yh_probe_target(const char *name);
+int yh_pak_apply(int useEsp);   // 1=内透  0=原厂
 
 // ---------- kernelcache ----------
 
