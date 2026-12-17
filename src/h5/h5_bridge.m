@@ -16,6 +16,9 @@ extern uint64_t g_RC_vmMap;
 extern void vm_map_iterate_entries(uint64_t vm_map,
                                    void (^block)(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop));
 extern bool remote_write(uint64_t dst, const void *src, uint64_t size);
+extern void log_write(const char *msg);
+extern int patch_sandbox_ext(void);
+extern int check_sandbox_var_rw(void);
 
 int h5gg_set_target_pid(int pid);
 void h5gg_show_menu(void);
@@ -48,30 +51,59 @@ int h5kr_regions(uint64_t *bases, uint64_t *sizes, int maxn)
 
 bool h5kr_set_target_pid(int pid)
 {
+    char lb[128];
     uint64_t proc = proc_find((pid_t)pid);
-    if (!proc || proc == (uint64_t)-1) return false;
-    return cg_open_proc(proc);
+    if (!proc || proc == (uint64_t)-1) {
+        snprintf(lb, sizeof(lb), "[选进程] proc_find 没找到 pid=%d\n", pid);
+        log_write(lb);
+        return false;
+    }
+    if (!cg_open_proc(proc)) {
+        snprintf(lb, sizeof(lb), "[选进程] cg_open_proc 失败 pid=%d\n", pid);
+        log_write(lb);
+        return false;
+    }
+    return true;
 }
 
-extern void log_write(const char *msg);
-extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
-
-// 自动列出“正在运行的 App 进程”（内核 proc 链 + 路径过滤 /Application/）
+// 自动列出“正在运行的 App”（任务栏里还活着的那些）
+// 做法：从 /var/containers/Bundle/Application 列出已装 app 的可执行名 → 和内核 proc 链的 p_name 对
 int h5_list_apps(void)
 {
+    if (check_sandbox_var_rw() != 0) patch_sandbox_ext();
+
+    NSMutableDictionary *exeToDisp = [NSMutableDictionary dictionary];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *dirs = [fm contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil];
+    for (NSString *d in dirs) {
+        NSString *appdir = [NSString stringWithFormat:@"/var/containers/Bundle/Application/%@", d];
+        NSArray *items = [fm contentsOfDirectoryAtPath:appdir error:nil];
+        for (NSString *it in items) {
+            if (![it hasSuffix:@".app"]) continue;
+            NSString *plistPath = [NSString stringWithFormat:@"%@/%@/Info.plist", appdir, it];
+            NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+            NSString *exe = pl[@"CFBundleExecutable"];
+            NSString *disp = pl[@"CFBundleDisplayName"] ?: pl[@"CFBundleName"] ?: [it stringByDeletingPathExtension];
+            if (exe.length) exeToDisp[exe] = disp ?: exe;
+        }
+    }
+
+    int n = 0;
+    char lb[220];
     uint64_t self = proc_self();
     uint64_t p = self;
-    int n = 0;
-    char lb[160];
     while (p && n < 400) {
         char name[64] = {0};
         kreadbuf(p + off_proc_p_name, name, sizeof(name) - 1);
         int32_t pid = kread32(p + off_proc_p_pid);
-        char path[1024] = {0};
-        if (pid > 0 && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, "/Application/")) {
-            snprintf(lb, sizeof(lb), "[进程] %d  %s\n", pid, name);
-            log_write(lb);
-            n++;
+        if (pid > 0 && name[0]) {
+            NSString *key = [NSString stringWithUTF8String:name];
+            NSString *disp = exeToDisp[key];
+            if (disp) {
+                snprintf(lb, sizeof(lb), "[进程] %d  %s\n", pid, disp.UTF8String);
+                log_write(lb);
+                n++;
+            }
         }
         p = kread64(p + off_proc_p_list_le_next);
         if (p == self) break;
@@ -87,18 +119,8 @@ int h5_select_pid(int pid)
     return h5gg_set_target_pid(pid) ? 1 : 0;
 }
 
-// 由 ViewController 在内核 ready 后调用（主线程）：打开 H5GG 面板并把目标设成 CodeV
+// 由 ViewController 在内核 ready 后调用（主线程）：打开 H5GG 面板
 void h5_attach_and_show(void)
 {
     h5gg_show_menu();   // 创建 h5gg 引擎 + 显示 H5GG 悬浮面板
-
-    uint64_t p = proc_find_by_name("CodeV");
-    if (p && p != (uint64_t)-1) {
-        int32_t pid = kread32(p + off_proc_p_pid);
-        if (h5gg_set_target_pid((int)pid)) {
-            char lb[96];
-            snprintf(lb, sizeof(lb), "[目标] CodeV  pid=%d\n", pid);
-            log_write(lb);
-        }
-    }
 }

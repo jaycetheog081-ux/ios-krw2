@@ -150,6 +150,8 @@ static void out_line(const char *s) {
         // 弹 H5GG 面板 + 自动把目标设成 CodeV
         dispatch_async(dispatch_get_main_queue(), ^{
             h5_attach_and_show();
+            UIWindow *w = self.view.window;
+            if (w) [w makeKeyWindow];   // H5GG 窗口上去了，把 key window 拿回来才能弹键盘
             self.running = NO;
         });
     });
