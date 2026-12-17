@@ -859,6 +859,25 @@ static void yh_class_histogram(uint64_t t)
                  (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
         log_write(lb);
     }
+    // 数量 10 / 11 的类，把样本对象前 0x100 字节整个 dump 出来（找坐标 float 三元组）
+    int m3 = 0;
+    for (int k = 0; k < n && m3 < 6; k++) {
+        if (cntArr[k] != 10 && cntArr[k] != 11) continue;
+        m3++;
+        uint64_t s = sampArr[k];
+        snprintf(lb, sizeof(lb), "[类10] cls=%#llx 数量=%u 样本=%#llx\n",
+                 (unsigned long long)clsArr[k], cntArr[k], (unsigned long long)s);
+        log_write(lb);
+        uint64_t d[32] = {0};
+        if (cg_read(s, d, sizeof(d))) {
+            for (int i = 0; i < 32; i += 4) {
+                snprintf(lb, sizeof(lb), "[类10] +%02x: %#llx %#llx %#llx %#llx\n", i * 8,
+                         (unsigned long long)d[i], (unsigned long long)d[i + 1],
+                         (unsigned long long)d[i + 2], (unsigned long long)d[i + 3]);
+                log_write(lb);
+            }
+        }
+    }
 }
 
 #pragma mark 探测主流程
