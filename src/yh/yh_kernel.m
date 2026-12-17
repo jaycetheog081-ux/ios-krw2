@@ -710,6 +710,9 @@ static int yh_actor_entry_header(uint64_t addr, uint64_t *arrOut, uint32_t *cntO
 static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outPtr, uint32_t *outCnt)
 {
     int nearLog = 0;
+    int found = 0;
+    uint32_t bestOff = 0, bestCnt = 0;
+    uint64_t bestPtr = 0;
     for (uint32_t o = 0x28; o <= 0x1200; o += 8) {
         uint64_t ptr = 0;
         uint32_t cnt = 0, cap = 0;
@@ -720,7 +723,7 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
         if (!yh_is_heap(ptr) || cnt == 0 || cnt > 4096) continue;
         uint32_t probe = cnt < 8 ? cnt : 8;
         if (!cg_read(ptr, head, (uint64_t)probe * 8)) {
-            if (nearLog < 8) {
+            if (nearLog < 12) {
                 nearLog++;
                 char nb[200];
                 snprintf(nb, sizeof(nb), "[LdArray] +%#x ptr=%#llx cnt=%u 头读失败\n",
@@ -733,22 +736,24 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
         for (uint32_t i = 0; i < probe; i++) {
             if (head[i] && yh_obj_ok(head[i])) good++;
         }
-        if (good < 1) {
-            if (nearLog < 8) {
-                nearLog++;
-                char nb[220];
-                uint64_t hcls = 0, hname = 0;
-                if (head[0]) { cg_read(head[0] + 0x10, &hcls, 8); cg_read(head[0] + 0x18, &hname, 8); }
-                snprintf(nb, sizeof(nb), "[LdArray] +%#x ptr=%#llx cnt=%u good=%d head0=%#llx cls=%#llx name=%#llx\n",
-                         o, (unsigned long long)ptr, cnt, good, (unsigned long long)head[0],
-                         (unsigned long long)hcls, (unsigned long long)hname);
-                log_write(nb);
-            }
-            continue;
+        if (nearLog < 12) {
+            nearLog++;
+            char nb[220];
+            uint64_t hcls = 0, hname = 0;
+            if (head[0]) { cg_read(head[0] + 0x10, &hcls, 8); cg_read(head[0] + 0x18, &hname, 8); }
+            snprintf(nb, sizeof(nb), "[LdArray] +%#x ptr=%#llx cnt=%u good=%d head0=%#llx cls=%#llx name=%#llx\n",
+                     o, (unsigned long long)ptr, cnt, good, (unsigned long long)head[0],
+                     (unsigned long long)hcls, (unsigned long long)hname);
+            log_write(nb);
         }
-        *outOff = o;
-        *outPtr = ptr;
-        *outCnt = cnt;
+        if (good < 1) continue;
+        // 记下 count 最大的那个候选（真 Actors 数组元素应该最多）
+        if (!found || cnt > bestCnt) { found = 1; bestOff = o; bestPtr = ptr; bestCnt = cnt; }
+    }
+    if (found) {
+        *outOff = bestOff;
+        *outPtr = bestPtr;
+        *outCnt = bestCnt;
         return 1;
     }
     return 0;
@@ -1283,8 +1288,8 @@ int yh_probe_target(const char *name) {
             }
         }
     }
-    if (!actMode) {
-        // world 上世界数组 near-miss 诊断（cnt>=1 且首元素是对象就记）
+    if (1) {
+        // world 上世界数组 near-miss 诊断（cnt>=1 且首元素是对象就记；不管 level 有没有命中都跑）
         int nlog = 0;
         for (uint32_t o = 0x28; o <= 0x900 && nlog < 6; o += 8) {
             uint64_t ptr = 0; uint32_t cnt = 0;
@@ -1362,6 +1367,21 @@ int yh_probe_target(const char *name) {
             ok++;
         }
         snprintf(b, sizeof(b), "[世界] 从条目数组解出 %u 个 actor\n", ok);
+        log_write(b);
+    }
+
+    // 看看 actors 列表里的对象到底长啥样（类、FName 索引）
+    for (uint32_t i = 0; i < limit && i < 4; i++) {
+        uint64_t o = actors[i];
+        if (!o) continue;
+        uint64_t vt = 0, cls = 0, nm = 0, f30 = 0;
+        cg_read(o, &vt, 8);
+        cg_read(o + 0x10, &cls, 8);
+        cg_read(o + 0x18, &nm, 8);
+        cg_read(o + 0x30, &f30, 8);
+        snprintf(b, sizeof(b), "[Actor] #%u o=%#llx vt=%#llx cls=%#llx name=%#llx +30=%#llx\n",
+                 i, (unsigned long long)o, (unsigned long long)vt, (unsigned long long)cls,
+                 (unsigned long long)nm, (unsigned long long)f30);
         log_write(b);
     }
 
