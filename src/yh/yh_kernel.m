@@ -459,7 +459,7 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
                              (unsigned long long)o, (unsigned long long)ovt,
                              (unsigned long long)f10, (unsigned long long)f18,
                              (unsigned long long)f20, (unsigned long long)f30);
-                    log_write(lb);
+                    if (0) log_write(lb);
                 }
                 uint64_t lvl = 0, lvt = 0;
                 if (!cg_read(o + 0x30, &lvl, 8) || !yh_heap_norm(lvl, &lvl)) continue;
@@ -482,7 +482,7 @@ static uint64_t yh_world_from_tuobjectarray(uint64_t t, uint64_t *lvlOut, uint32
                              (unsigned long long)f20, (unsigned long long)f38,
                              (unsigned long long)f98, (unsigned long long)fa0,
                              (unsigned long long)f1c0);
-                    log_write(lb);
+                    if (0) log_write(lb);
                     if (!found) { found = o; if (lvlOut) *lvlOut = lvl; }
                     if (hits >= 12) break;
                 }
@@ -759,6 +759,76 @@ static int yh_actors_from_level(uint64_t level, uint32_t *outOff, uint64_t *outP
     return 0;
 }
 
+// 把 UObjectArray 里所有对象按类指针分组统计，打印数量最多的类
+static void yh_class_histogram(uint64_t t)
+{
+    uint64_t chunks = 0; uint32_t num = 0;
+    if (!yh_tuobj_info(t, &chunks, &num)) return;
+    const uint32_t per = 0x10000, batch = 256;
+    const uint64_t itemSize = 0x18;
+    uint8_t *items = malloc((size_t)batch * itemSize);
+    if (!items) return;
+    enum { MAXC = 1024 };
+    static uint64_t clsArr[MAXC];
+    static uint32_t cntArr[MAXC];
+    static uint64_t sampArr[MAXC];
+    int n = 0;
+    uint32_t scanned = 0;
+    for (uint32_t c = 0; (uint64_t)c * per < num; c++) {
+        uint64_t chunkPtr = 0;
+        if (!cg_read(chunks + (uint64_t)c * 8, &chunkPtr, 8)) break;
+        chunkPtr = yh_norm_ptr(chunkPtr);
+        if (!yh_is_heap(chunkPtr)) break;
+        uint32_t remain = num - c * per;
+        uint32_t cnt = remain < per ? remain : per;
+        for (uint32_t i = 0; i < cnt; i += batch) {
+            uint32_t nn = cnt - i < batch ? cnt - i : batch;
+            if (!cg_read(chunkPtr + (uint64_t)i * itemSize, items, (uint64_t)nn * itemSize)) break;
+            for (uint32_t j = 0; j < nn; j++) {
+                uint64_t o = yle64(items + (size_t)j * itemSize);
+                scanned++;
+                if (!o) continue;
+                if (!yh_is_heap(o)) { uint64_t ox = yh_norm_ptr(o); o = yh_is_heap(ox) ? ox : 0; }
+                if (!o) continue;
+                uint64_t cls = 0;
+                if (!cg_read(o + 0x10, &cls, 8)) continue;
+                int k;
+                for (k = 0; k < n; k++) if (clsArr[k] == cls) break;
+                if (k == n) {
+                    if (n >= MAXC) continue;
+                    clsArr[n] = cls; cntArr[n] = 0; sampArr[n] = o; n++;
+                }
+                cntArr[k]++;
+            }
+        }
+    }
+    free(items);
+    int ord[20];
+    static uint8_t used[MAXC];
+    memset(used, 0, sizeof(used));
+    int m = 0;
+    while (m < 20) {
+        int best = -1;
+        for (int k = 0; k < n; k++) {
+            if (used[k]) continue;
+            if (best < 0 || cntArr[k] > cntArr[best]) best = k;
+        }
+        if (best < 0 || cntArr[best] == 0) break;
+        used[best] = 1; ord[m++] = best;
+    }
+    char lb[256];
+    snprintf(lb, sizeof(lb), "[类榜] 对象=%u 类数=%d 打印前 %d\n", scanned, n, m);
+    log_write(lb);
+    for (int i = 0; i < m; i++) {
+        int k = ord[i];
+        uint64_t f30 = 0; cg_read(sampArr[k] + 0x30, &f30, 8);
+        snprintf(lb, sizeof(lb), "[类榜] %d) cls=%#llx 数量=%u 样本=%#llx +30=%#llx\n",
+                 i, (unsigned long long)clsArr[k], cntArr[k],
+                 (unsigned long long)sampArr[k], (unsigned long long)f30);
+        log_write(lb);
+    }
+}
+
 #pragma mark 探测主流程
 
 int yh_probe_target(const char *name) {
@@ -792,7 +862,7 @@ int yh_probe_target(const char *name) {
         while (p && seen < 800) {
             char cn[32] = {0};
             ds_kreadbuf(p + off_proc_p_name, cn, 32);
-            if (seen < 60) {
+            if (0 && seen < 60) {
                 // 失败时把前 60 条进程名打进日志，便于核对真实名称
                 snprintf(b, sizeof(b), "[ps%s] %s\n", dir ? "P" : "N", cn);
                 log_write(b);
@@ -871,7 +941,7 @@ int yh_probe_target(const char *name) {
             snprintf(b, sizeof(b), "[指针] %s base+%#llx 读失败\n",
                      ptrs[i].name, (unsigned long long)off);
         }
-        log_write(b);
+        if (0) log_write(b);
         if (i == 0) uobjectarray = v;
         if (i == 1) engine = v;
         if (i == 2) worldOld = v;
@@ -889,18 +959,18 @@ int yh_probe_target(const char *name) {
         }
         snprintf(b, sizeof(b), "[诊断] UObjectArray=%#llx fuobj_ok=%d tuobj_ok=%d\n",
                  (unsigned long long)uobjectarray, fuObj, tuObj);
-        log_write(b);
+        if (0) log_write(b);
         if (tuObj) {
             snprintf(b, sizeof(b), "[诊断] TUObjectArray 假设(值即指针): Objects=%#llx Num=%u\n",
                      (unsigned long long)chunks, num);
-            log_write(b);
+            if (0) log_write(b);
             tuoaAddr = uobjectarray;
         } else if (fuObj) {
             uint64_t objs = 0; uint32_t n = 0;
             if (cg_read(uobjectarray + 0x10, &objs, 8) && cg_read(uobjectarray + 0x24, &n, 4)) {
                 snprintf(b, sizeof(b), "[诊断] FUObjectArray 假设: Objects=%#llx Num=%u\n",
                          (unsigned long long)objs, n);
-                log_write(b);
+                if (0) log_write(b);
             }
             tuoaAddr = uobjectarray + 0x10;
         } else {
@@ -909,12 +979,12 @@ int yh_probe_target(const char *name) {
             if (yh_tuobj_info(gaddr, &c2, &n2)) {
                 snprintf(b, sizeof(b), "[诊断] 全局结构体 TUObjectArray: Objects=%#llx Num=%u\n",
                          (unsigned long long)c2, n2);
-                log_write(b);
+                if (0) log_write(b);
                 tuoaAddr = gaddr;
             } else if (yh_tuobj_info(gaddr + 0x10, &c2, &n2)) {
                 snprintf(b, sizeof(b), "[诊断] 全局结构体 FUObjectArray: Objects=%#llx Num=%u\n",
                          (unsigned long long)c2, n2);
-                log_write(b);
+                if (0) log_write(b);
                 tuoaAddr = gaddr + 0x10;
             }
         }
@@ -950,7 +1020,7 @@ int yh_probe_target(const char *name) {
         int eok = engine ? (cg_read(engine, &evt, 8) && yh_in_text_pac(evt)) : 0;
         snprintf(b, sizeof(b), "[诊断] Engine=%#llx obj_ok=%d vt=%#llx\n",
                  (unsigned long long)engine, eok, (unsigned long long)evt);
-        log_write(b);
+        if (0) log_write(b);
     }
 
     // ---- World：先用旧偏移自校验，不行再从 UEngine 的 WorldContexts 取 ----
@@ -972,7 +1042,7 @@ int yh_probe_target(const char *name) {
     }
 
     if (!world) {
-        log_write("[World] 两份来源都没拿到，改走静态候选表\n");
+        if (0) log_write("[World] 两份来源都没拿到，改走静态候选表\n");
 
         // ---- 静态候选：CodeV 里被密集引用、且在加载后立刻被解引用的 __DATA 全局 ----
         // 由离线扫描得到（ADRP+ADD/STR 目标命中数 + 解引用比例 + 调用点散布），
@@ -1104,7 +1174,7 @@ int yh_probe_target(const char *name) {
             nHeap++;
             snprintf(b, sizeof(b), "[候选] +%#llx -> %#llx\n",
                      (unsigned long long)kGlobalCand[i], (unsigned long long)v);
-            log_write(b);
+            if (0) log_write(b);
 
             uint64_t vtb = 0;
             int rdVt = cg_read(v, &vtb, 8);
@@ -1114,7 +1184,7 @@ int yh_probe_target(const char *name) {
                 snprintf(b, sizeof(b), "[诊断] 候选 %#llx: vt=%#llx xpaci=%#llx text=%d\n",
                          (unsigned long long)v, (unsigned long long)vtb,
                          (unsigned long long)vtbx, isObj);
-                log_write(b);
+                if (0) log_write(b);
             }
             if (isObj) {
                 nObj++;
@@ -1123,7 +1193,7 @@ int yh_probe_target(const char *name) {
                     snprintf(b, sizeof(b), "[命中] 槽 +%#llx 是 World %#llx level=%#llx\n",
                              (unsigned long long)kGlobalCand[i], (unsigned long long)v,
                              (unsigned long long)level);
-                    log_write(b);
+                    if (0) log_write(b);
                     break;
                 }
                 continue;
@@ -1135,11 +1205,11 @@ int yh_probe_target(const char *name) {
                 snprintf(b, sizeof(b), "[命中] 槽 +%#llx 是 UObjectArray %#llx ObjObjects=%#llx\n",
                          (unsigned long long)kGlobalCand[i], (unsigned long long)v,
                          (unsigned long long)chunks);
-                log_write(b);
+                if (0) log_write(b);
             }
         }
         snprintf(b, sizeof(b), "[候选] 结束：堆值 %d 个，像对象 %d 个，对象数组 %d 个\n", nHeap, nObj, nArr);
-        log_write(b);
+        if (0) log_write(b);
 
         // 拿到对象数组就直接在里面找 World（元素 0x18，对象指针在 +0）
         if (!world && objArr) {
@@ -1205,6 +1275,8 @@ int yh_probe_target(const char *name) {
              (unsigned long long)world, (unsigned long long)level);
     log_write(b);
 
+    if (tuoaAddr) yh_class_histogram(tuoaAddr);
+
     // ---- 诊断：dump World / Level / NetDriver 头部，方便对照 1.26 的结构 ----
     {
         uint64_t buf[32] = {0};
@@ -1213,7 +1285,7 @@ int yh_probe_target(const char *name) {
                 snprintf(b, sizeof(b), "[Wd] +%02x: %#llx %#llx %#llx %#llx\n", i * 8,
                          (unsigned long long)buf[i], (unsigned long long)buf[i + 1],
                          (unsigned long long)buf[i + 2], (unsigned long long)buf[i + 3]);
-                log_write(b);
+                if (0) log_write(b);
             }
         }
         if (cg_read(level, buf, sizeof(buf))) {
@@ -1221,7 +1293,7 @@ int yh_probe_target(const char *name) {
                 snprintf(b, sizeof(b), "[Ld] +%02x: %#llx %#llx %#llx %#llx\n", i * 8,
                          (unsigned long long)buf[i], (unsigned long long)buf[i + 1],
                          (unsigned long long)buf[i + 2], (unsigned long long)buf[i + 3]);
-                log_write(b);
+                if (0) log_write(b);
             }
         }
         // 0x100 ~ 0x200：World 的 GameState(1.25 SDK +0x1C0) 等字段在这里
@@ -1232,7 +1304,7 @@ int yh_probe_target(const char *name) {
                     snprintf(b, sizeof(b), "[Wd2] +%03x: %#llx %#llx %#llx %#llx\n", 0x100 + i * 8,
                              (unsigned long long)w2[i], (unsigned long long)w2[i + 1],
                              (unsigned long long)w2[i + 2], (unsigned long long)w2[i + 3]);
-                    log_write(b);
+                    if (0) log_write(b);
                 }
             }
             if (cg_read(level + 0x100, w2, sizeof(w2))) {
@@ -1240,7 +1312,7 @@ int yh_probe_target(const char *name) {
                     snprintf(b, sizeof(b), "[Ld2] +%03x: %#llx %#llx %#llx %#llx\n", 0x100 + i * 8,
                              (unsigned long long)w2[i], (unsigned long long)w2[i + 1],
                              (unsigned long long)w2[i + 2], (unsigned long long)w2[i + 3]);
-                    log_write(b);
+                    if (0) log_write(b);
                 }
             }
         }
@@ -1250,7 +1322,7 @@ int yh_probe_target(const char *name) {
             int nok = cg_read(nd0, &nvt, 8) && yh_in_text_pac(nvt);
             snprintf(b, sizeof(b), "[Nd] ptr=%#llx vt=%#llx obj_ok=%d\n",
                      (unsigned long long)nd0, (unsigned long long)nvt, nok);
-            log_write(b);
+            if (0) log_write(b);
             if (nok) {
                 uint64_t nb[8] = {0};
                 if (cg_read(nd0, nb, sizeof(nb))) {
@@ -1259,7 +1331,7 @@ int yh_probe_target(const char *name) {
                              (unsigned long long)nb[2], (unsigned long long)nb[3],
                              (unsigned long long)nb[4], (unsigned long long)nb[5],
                              (unsigned long long)nb[6], (unsigned long long)nb[7]);
-                    log_write(b);
+                    if (0) log_write(b);
                 }
             }
         }
