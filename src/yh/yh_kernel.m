@@ -930,6 +930,54 @@ static void yh_world_siblings(uint64_t t, uint64_t worldCls)
     log_write(lb);
 }
 
+// 找出所有和 level 同类的对象，把每个实例前 0x100 字节 dump 出来
+static void yh_level_instances(uint64_t t, uint64_t levelCls)
+{
+    uint64_t chunks = 0; uint32_t num = 0;
+    if (!yh_tuobj_info(t, &chunks, &num)) return;
+    const uint32_t per = 0x10000, batch = 256;
+    const uint64_t itemSize = 0x18;
+    uint8_t *items = malloc((size_t)batch * itemSize);
+    if (!items) return;
+    int cnt = 0;
+    char lb[280];
+    for (uint32_t c = 0; (uint64_t)c * per < num; c++) {
+        uint64_t chunkPtr = 0;
+        if (!cg_read(chunks + (uint64_t)c * 8, &chunkPtr, 8)) break;
+        chunkPtr = yh_norm_ptr(chunkPtr);
+        if (!yh_is_heap(chunkPtr)) break;
+        uint32_t remain = num - c * per;
+        uint32_t cn = remain < per ? remain : per;
+        for (uint32_t i = 0; i < cn; i += batch) {
+            uint32_t nn = cn - i < batch ? cn - i : batch;
+            if (!cg_read(chunkPtr + (uint64_t)i * itemSize, items, (uint64_t)nn * itemSize)) break;
+            for (uint32_t j = 0; j < nn; j++) {
+                uint64_t o = yle64(items + (size_t)j * itemSize);
+                if (!o || !yh_is_heap(o)) continue;
+                uint64_t cls = 0;
+                if (!cg_read(o + 0x10, &cls, 8) || cls != levelCls) continue;
+                cnt++;
+                if (cnt <= 3) {
+                    snprintf(lb, sizeof(lb), "[级群] #%d o=%#llx\n", cnt, (unsigned long long)o);
+                    log_write(lb);
+                    uint64_t d[32] = {0};
+                    if (cg_read(o, d, sizeof(d))) {
+                        for (int i2 = 0; i2 < 32; i2 += 4) {
+                            snprintf(lb, sizeof(lb), "[级群] +%02x: %#llx %#llx %#llx %#llx\n", i2 * 8,
+                                     (unsigned long long)d[i2], (unsigned long long)d[i2 + 1],
+                                     (unsigned long long)d[i2 + 2], (unsigned long long)d[i2 + 3]);
+                            log_write(lb);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    free(items);
+    snprintf(lb, sizeof(lb), "[级群] 同类级共 %d 个\n", cnt);
+    log_write(lb);
+}
+
 #pragma mark 探测主流程
 
 int yh_probe_target(const char *name) {
@@ -1380,6 +1428,8 @@ int yh_probe_target(const char *name) {
     if (tuoaAddr) {
         uint64_t wcls = 0;
         if (cg_read(world + 0x10, &wcls, 8) && wcls) yh_world_siblings(tuoaAddr, wcls);
+        uint64_t lcls = 0;
+        if (cg_read(level + 0x10, &lcls, 8) && lcls) yh_level_instances(tuoaAddr, lcls);
     }
 
     // ---- 诊断：dump World / Level / NetDriver 头部，方便对照 1.26 的结构 ----
