@@ -17,8 +17,8 @@ extern void vm_map_iterate_entries(uint64_t vm_map,
                                    void (^block)(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop));
 extern bool remote_write(uint64_t dst, const void *src, uint64_t size);
 
-extern "C" int  h5gg_set_target_pid(int pid);
-extern "C" void h5gg_show_menu(void);
+int h5gg_set_target_pid(int pid);
+void h5gg_show_menu(void);
 
 bool h5kr_read(uint64_t addr, void *buf, size_t len)
 {
@@ -54,7 +54,7 @@ bool h5kr_set_target_pid(int pid)
 }
 
 // 由 ViewController 在内核 ready 后调用（主线程）：打开 H5GG 面板并把目标设成 CodeV
-extern "C" void h5_attach_and_show(void)
+void h5_attach_and_show(void)
 {
     h5gg_show_menu();   // 创建 h5gg 引擎 + 显示 H5GG 悬浮面板
 

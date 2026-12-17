@@ -34,14 +34,14 @@ bool g_standalone_runmode = false;
 #include "incbin.h"
 
 //嵌入图标文件
-INCBIN(Icon, "icon.png");
+INCBIN(Icon, "src/h5/icon.png");
 //嵌入菜单H5文件
-INCTXT(Menu, "Menu.html");
+INCTXT(Menu, "src/h5/Menu.html");
 
-INCTXT(H5GG_JQUERY_FILE, "jquery.min.js");
+INCTXT(H5GG_JQUERY_FILE, "src/h5/jquery.min.js");
 
-INCBIN(H5ICON_STUB_FILE, "H5ICON_STUB_FILE");
-INCBIN(H5MENU_STUB_FILE, "H5MENU_STUB_FILE");
+INCBIN(H5ICON_STUB_FILE, "src/h5/H5ICON_STUB_FILE");
+INCBIN(H5MENU_STUB_FILE, "src/h5/H5MENU_STUB_FILE");
 
 NSString* makeDYLIB(NSString* iconfile, NSString* htmlurl)
 {
