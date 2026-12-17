@@ -978,6 +978,51 @@ static void yh_level_instances(uint64_t t, uint64_t levelCls)
     log_write(lb);
 }
 
+// 在堆区扫描“连续一串 heap 指针且这些对象的 class 相同”的数组（找 Actors 这类列表）
+static void yh_check_ptr_run(uint64_t start, int len)
+{
+    uint64_t v[8] = {0};
+    int n = len < 8 ? len : 8;
+    if (!cg_read(start, v, (uint64_t)n * 8)) return;
+    uint64_t c0 = 0, c1 = 0;
+    if (!cg_read(v[0] + 0x10, &c0, 8)) return;
+    if (!cg_read(v[1] + 0x10, &c1, 8)) return;
+    if (c0 != c1 || !yh_is_heap(c0)) return;
+    char lb[260];
+    snprintf(lb, sizeof(lb), "[数组] @%#llx len=%d cls=%#llx e0=%#llx e1=%#llx e2=%#llx\n",
+             (unsigned long long)start, len, (unsigned long long)c0,
+             (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2]);
+    log_write(lb);
+}
+
+static void yh_scan_ptrs(uint64_t lo, uint64_t hi)
+{
+    const uint32_t chunk = 0x40000;   // 256KB 一段
+    uint8_t *buf = malloc(chunk);
+    if (!buf) return;
+    int found = 0;
+    uint64_t runStart = 0;
+    int runLen = 0;
+    for (uint64_t a = lo; a + chunk <= hi && found < 12; a += chunk) {
+        if (!cg_read(a, buf, chunk)) { runLen = 0; continue; }
+        for (uint32_t i = 0; i + 8 <= chunk; i += 8) {
+            uint64_t v = yle64(buf + i);
+            if (v >= 0x100000000ULL && v < 0x4000000000ULL && (v & 7) == 0) {
+                if (runLen == 0) runStart = a + i;
+                runLen++;
+            } else {
+                if (runLen >= 4) { yh_check_ptr_run(runStart, runLen); found++; }
+                runLen = 0;
+            }
+        }
+    }
+    if (runLen >= 4) { yh_check_ptr_run(runStart, runLen); found++; }
+    free(buf);
+    char lb[128];
+    snprintf(lb, sizeof(lb), "[数组] 扫完 %#llx-%#llx 候选=%d\n", (unsigned long long)lo, (unsigned long long)hi, found);
+    log_write(lb);
+}
+
 #pragma mark 探测主流程
 
 int yh_probe_target(const char *name) {
@@ -1430,6 +1475,9 @@ int yh_probe_target(const char *name) {
         if (cg_read(world + 0x10, &wcls, 8) && wcls) yh_world_siblings(tuoaAddr, wcls);
         uint64_t lcls = 0;
         if (cg_read(level + 0x10, &lcls, 8) && lcls) yh_level_instances(tuoaAddr, lcls);
+        yh_scan_ptrs(0x122000000ULL, 0x124000000ULL);
+        yh_scan_ptrs(0x300000000ULL, 0x302000000ULL);
+        yh_scan_ptrs(0x305000000ULL, 0x306000000ULL);
     }
 
     // ---- 诊断：dump World / Level / NetDriver 头部，方便对照 1.26 的结构 ----
