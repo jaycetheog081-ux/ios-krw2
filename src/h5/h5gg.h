@@ -131,6 +131,7 @@ JSExportAs(getResults, -(NSArray*)getResults:(int)maxCount param1:(int)skipCount
 -(JSValue*)getProcList:(JSValue*)filter;
 -(BOOL)setTargetProc:(pid_t)pid;
 -(NSString*)findGWorld;
+JSExportAs(readMem, -(NSString*)readMem:(NSString*)address param2:(int)len);
 
 @end
 
@@ -197,6 +198,17 @@ JSExportAs(getResults, -(NSArray*)getResults:(int)maxCount param1:(int)skipCount
     uint64_t g = h5_find_gworld();
     if (!g) return @"0";
     return [NSString stringWithFormat:@"0x%llX", g];
+}
+
+-(NSString*)readMem:(NSString*)address param2:(int)len
+{
+    if (len <= 0 || len > 64*1024*1024) return @"";
+    char* pvaluerr = NULL;
+    UInt64 addr = strtoul([address UTF8String], &pvaluerr, [address hasPrefix:@"0x"] ? 16 : 10);
+    if (!addr) return @"";
+    NSMutableData *d = [NSMutableData dataWithLength:(NSUInteger)len];
+    if (!self.engine->JJReadBytes(d.mutableBytes, addr, (size_t)len)) return @"";
+    return [d base64EncodedStringWithOptions:0];
 }
 
 -(void)setFloatTolerance:(NSString*)value
