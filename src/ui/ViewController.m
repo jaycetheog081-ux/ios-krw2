@@ -137,6 +137,14 @@ static void out_line(const char *s) {
     NSDictionary *d = self.apps[row];
     return [NSString stringWithFormat:@"%@   (pid %@)", d[@"name"], d[@"pid"]];
 }
+- (NSAttributedString *)pickerView:(UIPickerView *)pv attributedTitleForRow:(NSInteger)row forComponent:(NSInteger)c {
+    NSDictionary *d = self.apps[row];
+    NSString *t = [NSString stringWithFormat:@"%@   (pid %@)", d[@"name"], d[@"pid"]];
+    return [[NSAttributedString alloc] initWithString:t attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:18],
+        NSForegroundColorAttributeName: [UIColor blackColor]
+    }];
+}
 - (void)pickerView:(UIPickerView *)pv didSelectRow:(NSInteger)row inComponent:(NSInteger)c {
     self.picked = row;
 }

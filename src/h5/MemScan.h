@@ -24,6 +24,7 @@ extern "C" {
     bool h5kr_write(uint64_t addr, const void *buf, size_t len);
     int  h5kr_regions(uint64_t *bases, uint64_t *sizes, int maxn);
     bool h5kr_set_target_pid(int pid);
+    void log_write(const char *msg);
 }
 
 #include "vmtag.h"
@@ -277,6 +278,8 @@ class JJMemoryEngine
         }
         
         this->result->regions.shrink_to_fit();
+        { char sb[128]; snprintf(sb, sizeof(sb), "[扫] 区域 %d 个 / 结果 %zu 条
+", (int)this->regions.size(), this->result->count); log_write(sb); }
     }
     
     void ScanAgain(AddrRange range, void* target, int type)
@@ -336,6 +339,8 @@ class JJMemoryEngine
         this->result->regions.shrink_to_fit();
         
         this->result->count = newCount;
+        { char sb[128]; snprintf(sb, sizeof(sb), "[再扫] 结果 %zu 条
+", this->result->count); log_write(sb); }
     }
     
 public:
