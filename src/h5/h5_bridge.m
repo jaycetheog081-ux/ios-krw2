@@ -23,6 +23,8 @@ extern int check_sandbox_var_rw(void);
 int h5gg_set_target_pid(int pid);
 void h5gg_show_menu(void);
 
+static NSArray *g_h5apps = nil;
+
 bool h5kr_read(uint64_t addr, void *buf, size_t len)
 {
     if (!buf || !len) return false;
@@ -66,13 +68,16 @@ bool h5kr_set_target_pid(int pid)
     return true;
 }
 
+// 供界面用的进程列表（元素：@{@"pid": @(int), @"name": NSString}）
+NSArray *h5_apps(void) { return g_h5apps; }
+
 // 自动列出“正在运行的 App”（任务栏里还活着的那些）
 // 做法：从 /var/containers/Bundle/Application 列出已装 app 的可执行名 → 和内核 proc 链的 p_name 对
 int h5_list_apps(void)
 {
     if (check_sandbox_var_rw() != 0) patch_sandbox_ext();
 
-    NSMutableDictionary *exeToDisp = [NSMutableDictionary dictionary];
+    NSMutableDictionary *nameMap = [NSMutableDictionary dictionary];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray *dirs = [fm contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil];
     for (NSString *d in dirs) {
@@ -84,10 +89,16 @@ int h5_list_apps(void)
             NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:plistPath];
             NSString *exe = pl[@"CFBundleExecutable"];
             NSString *disp = pl[@"CFBundleDisplayName"] ?: pl[@"CFBundleName"] ?: [it stringByDeletingPathExtension];
-            if (exe.length) exeToDisp[exe] = disp ?: exe;
+            NSString *appname = [it stringByDeletingPathExtension];
+            if (disp) {
+                if (exe.length) nameMap[exe.lowercaseString] = disp;
+                nameMap[appname.lowercaseString] = disp;
+                nameMap[disp.lowercaseString] = disp;
+            }
         }
     }
 
+    NSMutableArray *arr = [NSMutableArray array];
     int n = 0;
     char lb[220];
     uint64_t self = proc_self();
@@ -97,17 +108,26 @@ int h5_list_apps(void)
         kreadbuf(p + off_proc_p_name, name, sizeof(name) - 1);
         int32_t pid = kread32(p + off_proc_p_pid);
         if (pid > 0 && name[0]) {
-            NSString *key = [NSString stringWithUTF8String:name];
-            NSString *disp = exeToDisp[key];
+            NSString *key = [[NSString stringWithUTF8String:name] lowercaseString];
+            NSString *disp = nameMap[key];
+            if (!disp) {
+                // 名字被截断 / 大小写不一致：前缀匹配兜底
+                for (NSString *k in nameMap) {
+                    if (k.length >= 5 && (k.length != key.length) &&
+                        ([k hasPrefix:key] || [key hasPrefix:k])) { disp = nameMap[k]; break; }
+                }
+            }
             if (disp) {
                 snprintf(lb, sizeof(lb), "[进程] %d  %s\n", pid, disp.UTF8String);
                 log_write(lb);
+                [arr addObject:@{@"pid": @(pid), @"name": disp}];
                 n++;
             }
         }
         p = kread64(p + off_proc_p_list_le_next);
         if (p == self) break;
     }
+    g_h5apps = [arr copy];
     snprintf(lb, sizeof(lb), "[进程] 共 %d 个\n", n);
     log_write(lb);
     return n;
