@@ -162,10 +162,16 @@ static void out_line(const char *s) {
     char b[160];
     if (ok) {
         snprintf(b, sizeof(b), "目标已选：%s (pid=%d)", [d[@"name"] UTF8String], pid);
+        out_line(b);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            out_line("[v2] 开始自动定位…");
+            yh_auto_scan();
+            out_line("[v2] 自动定位结束");
+        });
     } else {
         snprintf(b, sizeof(b), "选进程失败：%s (pid=%d)", [d[@"name"] UTF8String], pid);
+        out_line(b);
     }
-    out_line(b);
 }
 
 - (void)run {

@@ -1417,6 +1417,160 @@ int yh_scan_key(void)
 }
 
 
+#pragma mark - 自动定位 v2（不认旧偏移，结构自校验）
+
+static void v2l(const char *fmt, ...) {
+    char b[640];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    char line[700];
+    snprintf(line, sizeof(line), "%s\n", b);
+    log_write(line);
+}
+
+static uint32_t v2r32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t v2r64(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+int yh_auto_scan(void)
+{
+    uint64_t base = cg_unity_base();
+    if (!base) { v2l("[v2] base=0 还没选进程"); return -1; }
+
+    yh_seg segs[32];
+    int ns = yh_parse_macho(base, segs, 32);
+    if (ns <= 0) { v2l("[v2] Mach-O 头/段表读失败"); return -2; }
+
+    uint64_t tlo = 0, thi = 0, dlo = 0, dhi = 0;
+    for (int i = 0; i < ns; i++) {
+        uint64_t s = base + (segs[i].vmaddr - 0x100000000ULL);
+        if (!strcmp(segs[i].name, "__TEXT")) { tlo = s; thi = s + segs[i].vmsize; }
+        if (!strcmp(segs[i].name, "__DATA")) { dlo = s; dhi = s + segs[i].vmsize; }
+    }
+    g_img_lo = tlo; g_img_hi = thi; g_data_lo = dlo; g_data_hi = dhi;
+    v2l("[v2] base=%#llx TEXT=%#llx-%#llx DATA=%#llx-%#llx", base, tlo, thi, dlo, dhi);
+    if (!dlo || dhi <= dlo) { v2l("[v2] 没拿到 __DATA"); return -3; }
+
+    // 这版 __bss 起点 = __DATA+0x1334400；只扫尾部 bss+common（约 4.8MB，约 293 页）
+    uint64_t scan_lo = dlo + 0x1334000ULL, scan_hi = dhi;
+    uint64_t span = scan_hi - scan_lo;
+    const uint64_t PG = 0x4000;
+    uint32_t npages = (uint32_t)((span + PG - 1) / PG);
+    v2l("[v2] 扫 __bss/__common %#llx-%#llx 共 %u 页", scan_lo, scan_hi, npages);
+
+    uint8_t *buf = malloc(span);
+    if (!buf) { v2l("[v2] malloc %llu 失败", (unsigned long long)span); return -4; }
+    uint32_t fail = 0;
+    for (uint32_t p = 0; p < npages; p++) {
+        uint64_t a = scan_lo + (uint64_t)p * PG;
+        uint64_t n = scan_hi - a; if (n > PG) n = PG;
+        if (!cg_read(a, buf + (uint64_t)p * PG, n)) fail++;
+    }
+    v2l("[v2] 读段完成 失败页=%u/%u", fail, npages);
+
+    // ---- 1. 找 FUObjectArray：{+0x10 Objects*, +0x20 MaxElements, +0x24 NumElements, +0x28 MaxChunks, +0x2c NumChunks}
+    uint64_t bestP = 0, bestChunks = 0; uint32_t bestNum = 0;
+    int ncand = 0;
+    for (uint64_t o = 0; o + 0x38 <= span; o += 8) {
+        uint32_t mx = v2r32(buf + o + 0x20), num = v2r32(buf + o + 0x24);
+        if (num < 10000 || num > 4000000) continue;
+        if (mx < num || mx > num * 4 + 65536) continue;
+        uint32_t maxch = v2r32(buf + o + 0x28), numch = v2r32(buf + o + 0x2c);
+        if (numch != ((num + 0xffffu) >> 16)) continue;
+        if (maxch != ((mx + 0xffffu) >> 16)) continue;
+        uint64_t chunks = v2r64(buf + o + 0x10);
+        if (!yh_is_heap(chunks)) continue;
+        ncand++;
+        v2l("[v2] 候选#%d @%#llx chunks=%#llx max=%u num=%u maxch=%u numch=%u",
+            ncand, scan_lo + o, chunks, mx, num, maxch, numch);
+        if (!bestP) { bestP = scan_lo + o; bestChunks = chunks; bestNum = num; }
+        if (ncand >= 8) break;
+    }
+    if (!bestP) {
+        // 宽松兜底：只看 (num 合理 + 指针像堆 + max>=num)
+        int n2 = 0;
+        for (uint64_t o = 0; o + 0x30 <= span && n2 < 12; o += 8) {
+            uint32_t mx = v2r32(buf + o + 0x20), num = v2r32(buf + o + 0x24);
+            if (num < 10000 || num > 4000000 || mx < num || mx > num * 8 + 65536) continue;
+            uint64_t chunks = v2r64(buf + o + 0x10);
+            if (!yh_is_heap(chunks)) continue;
+            n2++;
+            v2l("[v2] 宽松候选#%d @%#llx chunks=%#llx max=%u num=%u +28=%#x +2c=%#x",
+                n2, scan_lo + o, chunks, mx, num, v2r32(buf + o + 0x28), v2r32(buf + o + 0x2c));
+        }
+        if (!n2) v2l("[v2] bss 里没找到 FUObjectArray 候选");
+        free(buf); return -5;
+    }
+    v2l("[v2] 取 FUObjectArray @%#llx NumElements=%u", bestP, bestNum);
+
+    // ---- 2. 验证 chunks[0]
+    uint64_t c0 = 0;
+    int c0ok = cg_read(bestChunks, &c0, 8) && yh_is_heap(c0);
+    v2l("[v2] chunks[0]=%#llx ok=%d", c0, c0ok);
+    if (c0ok) {
+        // ---- 3. 判 FUObjectItem 步长
+        uint8_t *sm = malloc(0x8000);
+        int bestS = 0, bestGood = -1;
+        if (sm && cg_read(c0, sm, 0x8000)) {
+            static const int strides[] = {0x18, 0x10, 0x20, 0x28, 0x30};
+            for (int s = 0; s < 5; s++) {
+                int st = strides[s], good = 0;
+                for (int k = 0; k < 64; k++) {
+                    uint64_t o = v2r64(sm + k * st);
+                    if (!o || !yh_is_heap(o)) continue;
+                    uint64_t vt = 0;
+                    if (cg_read(o, &vt, 8) && yh_in_text_pac(vt)) good++;
+                }
+                v2l("[v2] stride=%#x vt通过=%d/64", st, good);
+                if (good > bestGood) { bestGood = good; bestS = st; }
+            }
+        }
+        if (bestS && bestGood >= 16) {
+            v2l("[v2] 步长取 %#x (通过 %d/64)", bestS, bestGood);
+            // 前 3 个对象细节：vt | flags | idx | cls | outer | name
+            int pr = 0;
+            for (int k = 0; k < 64 && pr < 3; k++) {
+                uint64_t o = v2r64(sm + k * bestS);
+                if (!o || !yh_is_heap(o)) continue;
+                uint64_t d[6] = {0};
+                if (!cg_read(o, d, sizeof(d))) continue;
+                v2l("[v2] obj=%#llx vt=%#llx flags=%#x idx=%u cls=%#llx outer=%#llx name=%#llx",
+                    o, d[0], (unsigned)(uint32_t)d[1], (unsigned)(d[1] >> 32), d[2], d[3], d[4]);
+                pr++;
+            }
+            // 小样本类统计（最多读 300 个对象的 cls）
+            enum { V2C = 128 };
+            static uint64_t cA[V2C]; static uint32_t cN[V2C]; int nc = 0, reads = 0;
+            int maxItems = (int)(0x8000 / bestS);
+            for (int k = 0; k < maxItems && reads < 300; k++) {
+                uint64_t o = v2r64(sm + k * bestS);
+                if (!o || !yh_is_heap(o)) continue;
+                uint64_t cls = 0;
+                reads++;
+                if (!cg_read(o + 0x10, &cls, 8) || !cls) continue;
+                int j; for (j = 0; j < nc; j++) if (cA[j] == cls) break;
+                if (j == nc && nc < V2C) { cA[nc] = cls; cN[nc] = 0; nc++; }
+                if (j < V2C) cN[j]++;
+            }
+            v2l("[v2] 类样本: 读 %d 个对象, 类数 %d", reads, nc);
+            // 打印前 8 个类（按数量）
+            for (int t = 0; t < 8; t++) {
+                int bi = -1;
+                for (int j = 0; j < nc; j++) if (cN[j] && (bi < 0 || cN[j] > cN[bi])) bi = j;
+                if (bi < 0) break;
+                uint64_t vt = 0, nm = 0;
+                cg_read(cA[bi], &vt, 8);
+                cg_read(cA[bi] + 0x20, &nm, 8);
+                v2l("[v2] 类#%d cls=%#llx n=%u vt=%#llx name=%#llx", t, cA[bi], cN[bi], vt, nm);
+                cN[bi] = 0;
+            }
+        }
+        if (sm) free(sm);
+    }
+    free(buf);
+    return 0;
+}
+
 #pragma mark - ds_* 包装
 
 void yh_on_kernel_ready(uint64_t base, uint64_t slide) {
