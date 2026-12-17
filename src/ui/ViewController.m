@@ -2,6 +2,8 @@
 #import "LogTextView.h"
 #import "yh_kernel.h"
 
+void h5_attach_and_show(void);
+
 @interface ViewController ()
 @property (nonatomic, strong) LogTextView *log;
 @property (nonatomic, strong) UIVisualEffectView *card;
@@ -80,6 +82,11 @@ static void out_line(const char *s) {
 
     ds_set_progress_callback(out_line);
     ds_set_log_callback(out_line);
+
+    // 打开 App 自动初始化内核
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self run];
+    });
 }
 
 - (void)viewDidLayoutSubviews {
@@ -183,6 +190,7 @@ static void out_line(const char *s) {
                 self.startBtn.alpha = 1.0;
                 self.blockBtn.enabled = YES;
                 self.blockBtn.alpha = 1.0;
+                h5_attach_and_show();
             }
             self.running = NO;
         });
