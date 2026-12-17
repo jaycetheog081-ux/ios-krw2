@@ -587,7 +587,7 @@ public:
     }
     
     bool JJReadBytes(void* buf, uint64_t addr, size_t len) { return readMemory(buf, addr, len); }
-    bool JJWriteBytes(void* p, const void* buf, size_t len) { return writeMemory(p, buf, len); }
+    bool JJWriteBytes(void* p, const void* buf, size_t len) { return writeMemory(p, (void*)buf, len); }
 
     map<void*,int8_t> getResultsAndTypes(int count, int skip=0)
     {
