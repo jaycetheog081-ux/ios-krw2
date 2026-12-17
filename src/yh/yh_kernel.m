@@ -1279,6 +1279,144 @@ int yh_pak_apply(int useEsp)
     return -6;
 }
 
+
+// ================= 扫 pak AES key =================
+static uint8_t yh_sbox[256], yh_isbox[256];
+static int yh_aes_inited = 0;
+
+static inline uint8_t yh_xtime(uint8_t a) { return (uint8_t)((a << 1) ^ ((a & 0x80) ? 0x1B : 0)); }
+static inline uint8_t yh_gmul(uint8_t a, uint8_t b) { uint8_t r = 0; while (b) { if (b & 1) r ^= a; a = yh_xtime(a); b >>= 1; } return r; }
+
+static void yh_aes_init(void) {
+    if (yh_aes_inited) return;
+    uint8_t p = 1, q = 1;
+    do {
+        p = (uint8_t)(p ^ yh_xtime(p));
+        q ^= (uint8_t)(q << 1);
+        q ^= (uint8_t)(q << 2);
+        q ^= (uint8_t)(q << 4);
+        q ^= (q & 0x80) ? 0x09 : 0;
+        uint8_t x = (uint8_t)(q ^ ((q << 1) | (q >> 7)) ^ ((q << 2) | (q >> 6)) ^ ((q << 3) | (q >> 5)) ^ ((q << 4) | (q >> 4)));
+        yh_sbox[p] = (uint8_t)(x ^ 0x63);
+    } while (p != 1);
+    yh_sbox[0] = 0x63;
+    for (int i = 0; i < 256; i++) yh_isbox[yh_sbox[i]] = (uint8_t)i;
+    yh_aes_inited = 1;
+}
+
+static void yh_aes_expand256(const uint8_t *key, uint8_t *rk) {
+    memcpy(rk, key, 32);
+    int i = 8; uint8_t rcon = 1;
+    while (i < 60) {
+        uint8_t tw[4];
+        memcpy(tw, rk + (i - 1) * 4, 4);
+        if (i % 8 == 0) {
+            uint8_t tmp = tw[0]; tw[0] = tw[1]; tw[1] = tw[2]; tw[2] = tw[3]; tw[3] = tmp;
+            for (int j = 0; j < 4; j++) tw[j] = yh_sbox[tw[j]];
+            tw[0] ^= rcon;
+            rcon = yh_xtime(rcon);
+        } else if (i % 8 == 4) {
+            for (int j = 0; j < 4; j++) tw[j] = yh_sbox[tw[j]];
+        }
+        for (int j = 0; j < 4; j++) rk[i * 4 + j] = (uint8_t)(rk[(i - 8) * 4 + j] ^ tw[j]);
+        i++;
+    }
+}
+
+static void yh_aes256_dec(const uint8_t *rk, const uint8_t *in, uint8_t *out) {
+    uint8_t s[16], t[16];
+    memcpy(s, in, 16);
+    for (int i = 0; i < 16; i++) s[i] ^= rk[14 * 16 + i];
+    for (int round = 13; round >= 1; round--) {
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 4; c++)
+                t[4 * c + r] = s[4 * ((c - r) & 3) + r];
+        memcpy(s, t, 16);
+        for (int i = 0; i < 16; i++) s[i] = yh_isbox[s[i]];
+        for (int i = 0; i < 16; i++) s[i] ^= rk[round * 16 + i];
+        for (int c = 0; c < 4; c++) {
+            uint8_t a0 = s[4 * c], a1 = s[4 * c + 1], a2 = s[4 * c + 2], a3 = s[4 * c + 3];
+            s[4 * c]     = yh_gmul(a0, 14) ^ yh_gmul(a1, 11) ^ yh_gmul(a2, 13) ^ yh_gmul(a3, 9);
+            s[4 * c + 1] = yh_gmul(a0, 9)  ^ yh_gmul(a1, 14) ^ yh_gmul(a2, 11) ^ yh_gmul(a3, 13);
+            s[4 * c + 2] = yh_gmul(a0, 13) ^ yh_gmul(a1, 9)  ^ yh_gmul(a2, 14) ^ yh_gmul(a3, 11);
+            s[4 * c + 3] = yh_gmul(a0, 11) ^ yh_gmul(a1, 13) ^ yh_gmul(a2, 9)  ^ yh_gmul(a3, 14);
+        }
+    }
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+            t[4 * c + r] = s[4 * ((c - r) & 3) + r];
+    memcpy(s, t, 16);
+    for (int i = 0; i < 16; i++) s[i] = yh_isbox[s[i]];
+    for (int i = 0; i < 16; i++) s[i] ^= rk[i];
+    memcpy(out, s, 16);
+}
+
+// 扫 CodeV 的 __DATA 段，找能解出“16 字节全同”块的 AES-256 key 候选
+int yh_scan_key(void)
+{
+    char lb[320];
+    uint64_t proc = proc_find_by_name("CodeV");
+    if (!proc || proc == (uint64_t)-1) { log_write("[扫key] 没找到 CodeV 进程\n"); return -1; }
+    cg_set_soft_scan();
+    if (!cg_open_proc(proc)) { log_write("[扫key] 打开 CodeV 内存失败\n"); return -2; }
+    uint64_t base = cg_unity_base();
+    if (!base) { log_write("[扫key] base=0\n"); return -3; }
+
+    yh_seg segs[32];
+    int ns = yh_parse_macho(base, segs, 32);
+    snprintf(lb, sizeof(lb), "[扫key] base=%#llx 段=%d\n", (unsigned long long)base, ns);
+    log_write(lb);
+    for (int i = 0; i < ns; i++) {
+        snprintf(lb, sizeof(lb), "[扫key] 段 %s vm=%#llx size=%#llx\n", segs[i].name,
+                 (unsigned long long)segs[i].vmaddr, (unsigned long long)segs[i].vmsize);
+        log_write(lb);
+    }
+
+    static const uint8_t blk[5][16] = {
+        {0x22,0x6d,0x7e,0x8a,0x40,0xa0,0xec,0xdc,0x8a,0x59,0x94,0xd8,0x36,0x59,0xd8,0x62},
+        {0x6a,0xf2,0xec,0x15,0xa0,0x76,0x98,0xac,0x71,0xf8,0x27,0x41,0xdd,0xd4,0x47,0xaf},
+        {0x04,0x47,0x80,0x35,0x11,0x70,0xe4,0xaf,0x40,0x73,0x2e,0x16,0x37,0x93,0x03,0x1c},
+        {0xec,0x62,0x58,0x98,0x55,0x7e,0x39,0xc7,0x6c,0xa8,0xab,0x64,0xdc,0x35,0x70,0x31},
+        {0x80,0x9c,0x14,0xed,0x0a,0x16,0x6f,0x2f,0x02,0x9a,0x37,0x96,0x60,0xf5,0x51,0x78}
+    };
+    yh_aes_init();
+
+    const uint64_t CHUNK = 0x100000;
+    uint8_t *buf = malloc(CHUNK);
+    if (!buf) return -4;
+    int hits = 0;
+    for (int si = 0; si < ns && hits < 4; si++) {
+        if (strstr(segs[si].name, "DATA") == NULL) continue;
+        uint64_t abs = base + (segs[si].vmaddr - 0x100000000ULL);
+        uint64_t size = segs[si].vmsize;
+        for (uint64_t off = 0; off + 32 <= size && hits < 4; off += CHUNK - 32) {
+            uint64_t len = size - off < CHUNK ? size - off : CHUNK;
+            if (!cg_read(abs + off, buf, len)) continue;
+            for (uint64_t i = 0; i + 32 <= len; i += 8) {
+                uint8_t rk[240], out[16];
+                yh_aes_expand256(buf + i, rk);
+                yh_aes256_dec(rk, blk[0], out);
+                int same = 1;
+                for (int j = 1; j < 16; j++) if (out[j] != out[0]) { same = 0; break; }
+                if (!same) continue;
+                hits++;
+                snprintf(lb, sizeof(lb), "[扫key] 候选 %#llx: ", (unsigned long long)(abs + off + i));
+                for (int j = 0; j < 32; j++) {
+                    char hx[4];
+                    snprintf(hx, sizeof(hx), "%02x", buf[i + j]);
+                    strcat(lb, hx);
+                }
+                log_write(lb);
+                break;
+            }
+        }
+    }
+    free(buf);
+    if (hits == 0) log_write("[扫key] 没找到 key\n");
+    return hits ? 0 : -5;
+}
+
+
 #pragma mark - ds_* 包装
 
 void yh_on_kernel_ready(uint64_t base, uint64_t slide) {

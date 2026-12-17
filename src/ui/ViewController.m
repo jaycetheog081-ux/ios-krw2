@@ -109,11 +109,9 @@ static void out_line(const char *s) {
     }
     if (self.running) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        out_line("→ 内透 pak");
-        int rc = yh_pak_apply(1);
-        char b[128];
-        snprintf(b, sizeof(b), rc == 0 ? "✓ 内透生效" : "✗ 写入失败 rc=%d", rc);
-        out_line(b);
+        out_line("扫 key 中…");
+        int rc = yh_scan_key();
+        out_line(rc == 0 ? "扫 key 完成（看上面候选）" : "扫 key 结束，没有候选");
     });
 }
 
