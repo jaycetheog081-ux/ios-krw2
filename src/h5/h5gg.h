@@ -130,6 +130,7 @@ JSExportAs(getResults, -(NSArray*)getResults:(int)maxCount param1:(int)skipCount
 
 -(JSValue*)getProcList:(JSValue*)filter;
 -(BOOL)setTargetProc:(pid_t)pid;
+-(NSString*)findGWorld;
 
 @end
 
@@ -190,6 +191,12 @@ JSExportAs(getResults, -(NSArray*)getResults:(int)maxCount param1:(int)skipCount
     self.targetpid = pid;
     [self clearResults];
     return YES;
+}
+
+-(NSString*)findGWorld {
+    uint64_t g = h5_find_gworld();
+    if (!g) return @"0";
+    return [NSString stringWithFormat:@"0x%llX", g];
 }
 
 -(void)setFloatTolerance:(NSString*)value

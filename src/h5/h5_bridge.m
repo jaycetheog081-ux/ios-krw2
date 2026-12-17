@@ -140,6 +140,65 @@ int h5_select_pid(int pid)
     return h5gg_set_target_pid(pid) ? 1 : 0;
 }
 
+static uint32_t h5_rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t h5_rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+// 扫 CodeV 镜像里所有指针，找“像是 UWorld 的对象”：
+//   *(p+0x30) -> level 且 *(level+0xB8) == p  （ULevel::OwningWorld 回指 UWorld）
+// 找到就返回这个 UWorld 指针，并打印它所在的那个全局地址
+uint64_t h5_find_gworld(void)
+{
+    uint64_t base = cg_unity_base();
+    if (!base) return 0;
+    uint8_t hdr[32];
+    if (!cg_read(base, hdr, 32)) return 0;
+    if (h5_rd32(hdr) != 0xfeedfacfU) return 0;
+    uint32_t ncmds = h5_rd32(hdr + 16), sizeofcmds = h5_rd32(hdr + 20);
+    if (ncmds == 0 || ncmds > 1024 || sizeofcmds < 8 || sizeofcmds > 0x80000) return 0;
+    uint8_t *cmds = malloc(sizeofcmds);
+    if (!cmds) return 0;
+    if (!cg_read(base + 32, cmds, sizeofcmds)) { free(cmds); return 0; }
+
+    uint64_t found = 0;
+    uint64_t CH = 0x100000;
+    uint8_t *buf = malloc(CH);
+    if (!buf) { free(cmds); return 0; }
+
+    for (uint32_t off = 0, i = 0; i < ncmds && off + 8 <= sizeofcmds && !found; i++) {
+        uint32_t cmd = h5_rd32(cmds + off), sz = h5_rd32(cmds + off + 4);
+        if (sz < 8 || off + sz > sizeofcmds) break;
+        if (cmd == 0x19 && sz >= 72) {
+            uint64_t vmaddr = h5_rd64(cmds + off + 24);
+            uint64_t vmsize = h5_rd64(cmds + off + 32);
+            if (vmaddr >= 0x100000000ULL && vmsize > 0) {
+                uint64_t abs = base + (vmaddr - 0x100000000ULL);
+                if (vmsize > 0x20000000ULL) vmsize = 0x20000000ULL;
+                for (uint64_t pp = 0; pp + 8 <= vmsize && !found; pp += CH) {
+                    uint64_t n = vmsize - pp < CH ? vmsize - pp : CH;
+                    if (!cg_read(abs + pp, buf, n)) continue;
+                    for (uint64_t k = 0; k + 8 <= n; k += 8) {
+                        uint64_t v = h5_rd64(buf + k);
+                        if (v < 0x100000000ULL || v > 0x8000000000ULL || (v & 7)) continue;
+                        uint64_t lvl = 0, ow = 0;
+                        if (!cg_read(v + 0x30, &lvl, 8) || lvl < 0x100000000ULL) continue;
+                        if (!cg_read(lvl + 0xB8, &ow, 8) || ow != v) continue;
+                        found = v;
+                        char lb[160];
+                        snprintf(lb, sizeof(lb), "[GWorld] global@0x%llX -> UWorld=0x%llX\n",
+                                 (unsigned long long)(abs + pp + k), (unsigned long long)v);
+                        log_write(lb);
+                        break;
+                    }
+                }
+            }
+        }
+        off += sz;
+    }
+    free(buf);
+    free(cmds);
+    return found;
+}
+
 uint64_t h5_target_base(void) { return cg_unity_base(); }
 
 // 由 ViewController 在内核 ready 后调用（主线程）：打开 H5GG 面板
