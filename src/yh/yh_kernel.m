@@ -1982,6 +1982,118 @@ int yh_auto_scan(void)
         }
         if (sm) free(sm);
     }
+    // ===== v19: 照 Android 源码（秋叶开源瓦）在 iOS 上验证 UWorld 链与偏移 =====
+    {
+        uint64_t slot = 0, p1 = 0, p2 = 0, w = 0;
+        for (uint64_t o = 0; o + 8 <= span && !w; o += 8) {
+            uint64_t v = v2r64(buf + o);
+            if (v < 0x100000000ULL || v >= 0x800000000ULL || (v & 7)) continue;
+            uint64_t q1 = 0, q2 = 0, q3 = 0;
+            if (!cg_read(v + 0x70, &q1, 8) || !yh_is_heap(q1)) continue;
+            if (!cg_read(q1 + 0x70, &q2, 8) || !yh_is_heap(q2)) continue;
+            if (!cg_read(q2 + 0x30, &q3, 8) || !yh_is_heap(q3)) continue;
+            slot = scan_lo + o; p1 = v; p2 = q1; w = q2;
+        }
+        v2l("[v19] 世界链 slot=%#llx p1=%#llx p2=%#llx w=%#llx", slot, p1, p2, w);
+        if (w) {
+            uint64_t lv30 = 0, lv38 = 0, gsA = 0, gsB = 0;
+            cg_read(w + 0x30, &lv30, 8);
+            cg_read(w + 0x38, &lv38, 8);
+            cg_read(w + 0x1C0, &gsA, 8);
+            cg_read(w + 0x198, &gsB, 8);
+            v2l("[v19] lv30=%#llx lv38=%#llx gsA=%#llx gsB=%#llx", lv30, lv38, gsA, gsB);
+            const char *nm[6] = {"gsA+2E0", "gsB+2E0", "lv38+98", "lv30+98", "lv38+568", "lv30+568"};
+            uint64_t nodes[4] = { gsA, gsB, lv38, lv30 };
+            const uint32_t oArr[6] = {0x2E0, 0x2E0, 0x98, 0x98, 0x568, 0x568};
+            const uint32_t oCnt[6] = {0x2E8, 0x2E8, 0xA0, 0xA0, 0x570, 0x570};
+            const int nIdx[6] = {0, 1, 2, 3, 2, 3};
+            const uint64_t stp[6] = {8, 8, 8, 8, 0x10, 0x10};
+            uint64_t arr6[6] = {0}; uint32_t cnt6[6] = {0};
+            for (int k = 0; k < 6; k++) {
+                uint64_t nd = nodes[nIdx[k]];
+                if (nd) { cg_read(nd + oArr[k], &arr6[k], 8); cg_read(nd + oCnt[k], &cnt6[k], 4); }
+                v2l("[v19] %s nd=%#llx arr=%#llx cnt=%u", nm[k], nd, arr6[k], cnt6[k]);
+            }
+            const int pr6[6] = {4, 2, 0, 5, 3, 1};
+            int bestI = -1;
+            for (int oi = 0; oi < 6; oi++) {
+                int k = pr6[oi];
+                if (arr6[k] > 0xffff && cnt6[k] > 0 && cnt6[k] < 50000) {
+                    if (k <= 1 && cnt6[k] < 2) continue;
+                    if (bestI < 0) bestI = k;
+                }
+            }
+            if (bestI >= 0) {
+                uint64_t arr = arr6[bestI]; int cnt = (int)cnt6[bestI]; uint64_t step = stp[bestI];
+                v2l("[v19] 用源=%s arr=%#llx cnt=%d step=%#llx", nm[bestI], arr, cnt, step);
+                int hitFilter = 0, printed = 0;
+                for (int i = 0; i < cnt && i < 4000; i++) {
+                    uint64_t raw = 0;
+                    if (!cg_read(arr + (uint64_t)i * step, &raw, 8)) break;
+                    if (raw < 0x10000000ULL) continue;
+                    uint64_t c0 = raw, c1 = 0, c2 = 0;
+                    cg_read(raw + 0x48, &c1, 8);
+                    cg_read(raw + 0x328, &c2, 8);
+                    uint64_t cc[3] = {c0, c1, c2};
+                    uint64_t p = 0;
+                    for (int k = 0; k < 3; k++) {
+                        if (cc[k] < 0x10000000ULL || (cc[k] & 3)) continue;
+                        float fc = 0;
+                        if (!cg_read(cc[k] + 0x3FC, &fc, 4)) continue;
+                        if (fabsf(fc - 58.0f) <= 0.5f) { p = cc[k]; break; }
+                    }
+                    if (!p) continue;
+                    hitFilter++;
+                    if (printed < 14) {
+                        printed++;
+                        float xyz[3] = {0}; cg_read(p + 0x198, xyz, 12);
+                        uint16_t nm16[8] = {0}; cg_read(p + 0x3A0, nm16, 16);
+                        uint32_t team = 0; cg_read(p + 0x4C0, &team, 4);
+                        v2l("[v19] ACT#%d p=%#llx pos=%.1f,%.1f,%.1f team=%u name0=%#x", printed, p, xyz[0], xyz[1], xyz[2], team, nm16[0]);
+                    }
+                }
+                v2l("[v19] 遍历完 过滤命中=%d (cnt=%d)", hitFilter, cnt);
+            } else {
+                v2l("[v19] 六个候选数组都没有效");
+            }
+            // Controller / pawn / camera
+            uint64_t pc = 0;
+            cg_read(p1 + 0x30, &pc, 8);
+            uint64_t self = 0;
+            if (pc) { cg_read(pc + 0x2F8, &self, 8); if (!yh_is_heap(self)) cg_read(pc + 0x348, &self, 8); }
+            uint64_t cam = 0;
+            if (pc) cg_read(pc + 0x360, &cam, 8);
+            v2l("[v19] pc=%#llx self=%#llx cam=%#llx", pc, self, cam);
+            if (cam) {
+                float pos[3] = {0}, rot[3] = {0}, fov = 0;
+                cg_read(cam + 0x1BE0, pos, 12); cg_read(cam + 0x1BF8, rot, 12); cg_read(cam + 0x1C04, &fov, 4);
+                v2l("[v19] camPOV1 pos=%.1f,%.1f,%.1f rot=%.1f,%.1f,%.1f fov=%.1f", pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], fov);
+                if (!(fov > 1.f && fov < 179.f)) {
+                    cg_read(cam + 0x21F0, pos, 12); cg_read(cam + 0x2208, rot, 12); cg_read(cam + 0x2214, &fov, 4);
+                    v2l("[v19] camPOV2 pos=%.1f,%.1f,%.1f rot=%.1f,%.1f,%.1f fov=%.1f", pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], fov);
+                }
+            }
+            // matrix chain
+            int mh = 0;
+            for (uint64_t o = 0; o + 8 <= span && mh < 3; o += 8) {
+                uint64_t m1 = v2r64(buf + o);
+                if (!yh_is_heap(m1)) continue;
+                uint64_t m2 = 0, m3 = 0;
+                if (!cg_read(m1 + 0x10, &m2, 8) || !yh_is_heap(m2)) continue;
+                if (!cg_read(m2 + 8, &m3, 8) || !yh_is_heap(m3)) continue;
+                float M[16];
+                if (!cg_read(m3 + 0x690, M, 64)) continue;
+                int ok = 1, nz = 0;
+                for (int q = 0; q < 16; q++) { if (!isfinite(M[q]) || fabsf(M[q]) > 1e5f) ok = 0; if (fabsf(M[q]) > 1e-6f) nz++; }
+                if (!ok || nz < 8) continue;
+                mh++;
+                v2l("[v19] MATRIX slot=%#llx m1=%#llx m2=%#llx m3=%#llx", scan_lo + o, m1, m2, m3);
+                v2l("[v19]   M %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f",
+                    M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], M[8], M[9], M[10], M[11], M[12], M[13], M[14], M[15]);
+            }
+            if (!mh) v2l("[v19] 矩阵没找到");
+        }
+    }
     free(buf);
     return 0;
 }
