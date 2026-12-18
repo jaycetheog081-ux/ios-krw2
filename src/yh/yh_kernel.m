@@ -1802,27 +1802,30 @@ int yh_auto_scan(void)
                         }
                     }
                     if (ai >= 0) {
-                        uint64_t A = hObj[ai], B = hObj[bi];
-                        v2l("[v2] PAIR A=%#llx(cls=%#llx) B=%#llx(cls=%#llx)", A, hCls[ai], B, hCls[bi]);
-                        uint8_t db[0x400];
-                        if (cg_read(B, db, sizeof(db))) {
-                            for (int q = 0; q < 0x400; q += 0x20)
-                                v2l("[v2]  B+%03x: %#llx %#llx %#llx %#llx", q, v2r64(db+q), v2r64(db+q+8), v2r64(db+q+16), v2r64(db+q+24));
+                        uint64_t objs2[2] = { hObj[ai], hObj[bi] };
+                        uint64_t clss2[2] = { hCls[ai], hCls[bi] };
+                        v2l("[v2] PAIR A=%#llx(cls=%#llx) B=%#llx(cls=%#llx)", objs2[0], clss2[0], objs2[1], clss2[1]);
+                        uint8_t db[0x600];
+                        for (int z = 0; z < 2; z++) {
+                            uint64_t O = objs2[z];
+                            if (!cg_read(O, db, sizeof(db))) continue;
+                            for (int q = 0; q < 0x600; q += 0x20)
+                                v2l("[v2] %c+%03x: %#llx %#llx %#llx %#llx", z ? 'B' : 'A', q, v2r64(db+q), v2r64(db+q+8), v2r64(db+q+16), v2r64(db+q+24));
+                            int ta = 0;
+                            for (int q = 0; q + 16 <= 0x600 && ta < 10; q += 8) {
+                                uint64_t p = v2r64(db + q);
+                                uint32_t cnt = v2r32(db + q + 8), cap = v2r32(db + q + 12);
+                                if (!yh_is_heap(p) || cnt < 4 || cnt > 8192 || cap < cnt || cap > cnt*8+64) continue;
+                                uint64_t e[4] = {0};
+                                if (!cg_read(p, e, sizeof(e))) continue;
+                                int good = 0; for (int k = 0; k < 4; k++) if (e[k] && yh_obj_ok(e[k])) good++;
+                                if (good < 2) continue;
+                                ta++;
+                                v2l("[v2] %c TArray? off=%#x ptr=%#llx cnt=%u cap=%u e0=%#llx e1=%#llx e2=%#llx e3=%#llx",
+                                    z ? 'B' : 'A', q, p, cnt, cap, e[0], e[1], e[2], e[3]);
+                            }
+                            if (!ta) v2l("[v2] %c 里没扫到 TArray 候选", z ? 'B' : 'A');
                         }
-                        int ta = 0;
-                        for (int q = 0; q + 16 <= 0x400 && ta < 10; q += 8) {
-                            uint64_t p = v2r64(db + q);
-                            uint32_t cnt = v2r32(db + q + 8), cap = v2r32(db + q + 12);
-                            if (!yh_is_heap(p) || cnt < 4 || cnt > 8192 || cap < cnt || cap > cnt*8+64) continue;
-                            uint64_t e[4] = {0};
-                            if (!cg_read(p, e, sizeof(e))) continue;
-                            int good = 0; for (int k = 0; k < 4; k++) if (e[k] && yh_obj_ok(e[k])) good++;
-                            if (good < 2) continue;
-                            ta++;
-                            v2l("[v2] B TArray? off=%#x ptr=%#llx cnt=%u cap=%u e0=%#llx e1=%#llx e2=%#llx e3=%#llx",
-                                q, p, cnt, cap, e[0], e[1], e[2], e[3]);
-                        }
-                        if (!ta) v2l("[v2] B 里没扫到 TArray 候选");
                     } else {
                         v2l("[v2] 没找到 off=0x28/0x20 互指对");
                     }
