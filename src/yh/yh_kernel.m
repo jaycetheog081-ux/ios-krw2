@@ -2076,6 +2076,40 @@ int yh_auto_scan(void)
             } else {
                 v2l("[v19] 六个候选数组都没有效");
             }
+            // ---- v21: 用 lv30+0x98 的数组验角色（秋叶 offset：过滤 +0x3FC==58，坐标 +0x198）
+            if (arr6[3] > 0xffff && cnt6[3] > 0) {
+                uint64_t av = arr6[3]; int cv = (int)cnt6[3];
+                v2l("[v21] 用 lv30+0x98 arr=%#llx cnt=%d", av, cv);
+                int hits = 0, diag = 0;
+                for (int i = 0; i < cv && i < 4000; i++) {
+                    uint64_t raw = 0;
+                    if (!cg_read(av + (uint64_t)i * 8, &raw, 8)) break;
+                    uint64_t cc[3] = { raw, 0, 0 };
+                    if (yh_is_heap(raw)) { cg_read(raw + 0x48, &cc[1], 8); cg_read(raw + 0x328, &cc[2], 8); }
+                    if (i < 3) {
+                        for (int k = 0; k < 3; k++) {
+                            float ff = -1.f; if (cc[k] > 0x10000000ULL) cg_read(cc[k] + 0x3FC, &ff, 4);
+                            if (diag < 9) { diag++; v2l("[v21] 诊断 i=%d k=%d raw=%#llx p=%#llx fc=%g", i, k, raw, cc[k], ff); }
+                        }
+                    }
+                    uint64_t p = 0;
+                    for (int k = 0; k < 3; k++) {
+                        if (cc[k] < 0x10000000ULL || (cc[k] & 3)) continue;
+                        float fc = 0;
+                        if (!cg_read(cc[k] + 0x3FC, &fc, 4)) continue;
+                        if (fabsf(fc - 58.0f) <= 0.5f) { p = cc[k]; break; }
+                    }
+                    if (!p) continue;
+                    hits++;
+                    if (hits <= 14) {
+                        float xyz[3] = {0}; cg_read(p + 0x198, xyz, 12);
+                        uint16_t nm16[8] = {0}; cg_read(p + 0x3A0, nm16, 16);
+                        uint32_t team = 0; cg_read(p + 0x4C0, &team, 4);
+                        v2l("[v21] ACT#%d p=%#llx pos=%.1f,%.1f,%.1f team=%u nm0=%#x", hits, p, xyz[0], xyz[1], xyz[2], team, nm16[0]);
+                    }
+                }
+                v2l("[v21] 88数组 过滤命中=%d", hits);
+            }
             // Controller / pawn / camera
             uint64_t pc = 0;
             cg_read(p1 + 0x30, &pc, 8);
