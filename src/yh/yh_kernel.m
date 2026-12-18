@@ -1624,6 +1624,8 @@ int yh_auto_scan(void)
                 static const int offs2[] = {0x20,0x28,0x30,0x38,0x40,0x48,0x50,0x58,0x60,0x68,0x70,0x78,0x80};
                 int nh[13] = {0};
                 int printed = 0, tested = 0;
+                static uint64_t hCls[128], hObj[128], hPtr[128]; static uint32_t hN[128]; static int hOff[128];
+                int hn = 0;
                 for (int k = 0; k < vn; k++) {
                     if (vcN[k] < 1 || vcN[k] > 16) continue;
                     int lim = vcN[k] < 16 ? vcN[k] : 16;
@@ -1649,12 +1651,36 @@ int yh_auto_scan(void)
                                     v2l("[v2] 回指 cls=%#llx n=%u obj=%#llx off=%#x ptr=%#llx",
                                         vcA[k], vcN[k], o, offs2[s], ln);
                                 }
+                                if (hn < 128) { hCls[hn]=vcA[k]; hN[hn]=vcN[k]; hObj[hn]=o; hOff[hn]=offs2[s]; hPtr[hn]=ln; hn++; }
                             }
                         }
                     }
                 }
                 v2l("[v2] 小类回指测试完 tested=%d 已打印=%d", tested, printed);
                 for (int s = 0; s < 13; s++) if (nh[s]) v2l("[v2] 回指统计 off=%#x 次数=%d", offs2[s], nh[s]);
+                // 重点候选明细 dump（只 dump off=0x20/0x28/0x30，最多 4 个）
+                {
+                    int det = 0;
+                    for (int i = 0; i < hn && det < 4; i++) {
+                        if (!(hOff[i] == 0x20 || hOff[i] == 0x28 || hOff[i] == 0x30)) continue;
+                        det++;
+                        v2l("[v2] DET cls=%#llx n=%u obj=%#llx off=%#x ptr=%#llx",
+                            hCls[i], hN[i], hObj[i], hOff[i], hPtr[i]);
+                        uint8_t db[0x100];
+                        if (cg_read(hObj[i], db, sizeof(db))) {
+                            for (int q = 0; q < 0x100; q += 0x20) {
+                                v2l("[v2]   o+%02x: %#llx %#llx %#llx %#llx", q,
+                                    v2r64(db+q), v2r64(db+q+8), v2r64(db+q+16), v2r64(db+q+24));
+                            }
+                        }
+                        if (cg_read(hPtr[i], db, sizeof(db))) {
+                            for (int q = 0; q < 0x100; q += 0x20) {
+                                v2l("[v2]   p+%02x: %#llx %#llx %#llx %#llx", q,
+                                    v2r64(db+q), v2r64(db+q+8), v2r64(db+q+16), v2r64(db+q+24));
+                            }
+                        }
+                    }
+                }
             }
             {
                 int c1 = 0, c14 = 0, c58 = 0;
