@@ -1474,7 +1474,7 @@ int yh_auto_scan(void)
     for (uint64_t o = 0; o + 0x38 <= span; o += 8) {
         uint32_t mx = v2r32(buf + o + 0x20), num = v2r32(buf + o + 0x24);
         if (num < 10000 || num > 4000000) continue;
-        if (mx < num || mx > num * 4 + 65536) continue;
+        if (mx < num || mx > num * 16 + 65536) continue;
         uint32_t maxch = v2r32(buf + o + 0x28), numch = v2r32(buf + o + 0x2c);
         if (numch != ((num + 0xffffu) >> 16)) continue;
         if (maxch != ((mx + 0xffffu) >> 16)) continue;
@@ -1564,6 +1564,40 @@ int yh_auto_scan(void)
                 v2l("[v2] 类#%d cls=%#llx n=%u vt=%#llx name=%#llx", t, cA[bi], cN[bi], vt, nm);
                 cN[bi] = 0;
             }
+
+            // ---- 4. 前 8192 个对象：找 UWorld 候选
+            //   条件：*(o+0x30) 是堆指针 level，且 level 前 0x100 内有回指 o 的 qword
+            v2l("[v2] 扫前 8192 个对象找 UWorld…");
+            int wfound = 0, jreads = 0;
+            uint64_t maxScan = bestNum < 8192 ? bestNum : 8192;
+            uint8_t *ib = malloc(256 * (uint64_t)bestS);
+            if (ib) {
+                for (uint64_t i = 0; i < maxScan; i += 256) {
+                    uint32_t nn = (uint32_t)((maxScan - i) < 256 ? (maxScan - i) : 256);
+                    if (!cg_read(c0 + i * (uint64_t)bestS, ib, (uint64_t)nn * bestS)) break;
+                    for (uint32_t j = 0; j < nn; j++) {
+                        uint64_t o = v2r64(ib + (size_t)j * bestS);
+                        if (!o || !yh_is_heap(o)) continue;
+                        uint64_t lvl = 0;
+                        jreads++;
+                        if (!cg_read(o + 0x30, &lvl, 8)) continue;
+                        uint64_t ln = 0;
+                        if (!yh_heap_norm(lvl, &ln)) continue;
+                        uint8_t lb[0x100];
+                        if (!cg_read(ln, lb, sizeof(lb))) continue;
+                        int back = 0;
+                        for (int q = 0; q + 8 <= 0x100; q += 8) if (v2r64(lb + q) == o) { back = 1; break; }
+                        if (back) {
+                            wfound++;
+                            uint64_t cls = 0; cg_read(o + 0x10, &cls, 8);
+                            v2l("[v2] World候选#%d o=%#llx lvl=%#llx cls=%#llx (reads=%d)",
+                                wfound, o, ln, cls, jreads);
+                        }
+                    }
+                }
+                free(ib);
+            }
+            v2l("[v2] 前 %llu 个对象扫完 found=%d reads=%d", (unsigned long long)maxScan, wfound, jreads);
         }
         if (sm) free(sm);
     }
