@@ -1637,6 +1637,21 @@ int yh_auto_scan(void)
                         }
                         v2l("[v2] %s TArray 扫完 hits=%d", z ? "L" : "W", ta);
                     }
+                    // L 的 0x20 步长条目：取第三 qword（对象指针），逐个看对象头
+                    {
+                        int n = 0;
+                        for (int q = 0x20; q + 0x20 <= 0x800; q += 0x20) {
+                            uint64_t o3 = v2r64(lb2 + q + 0x10);
+                            if (!yh_is_heap(o3)) continue;
+                            uint8_t ob3[0x80];
+                            if (!cg_read(o3, ob3, sizeof(ob3))) { v2l("[v2] L#%d q=%#x obj=%#llx 读失败", n, q, o3); n++; continue; }
+                            uint64_t ovt = v2r64(ob3), ocls = v2r64(ob3 + 0x10), onm = v2r64(ob3 + 0x18);
+                            v2l("[v2] L#%d q=%#x obj=%#llx vt=%#llx cls=%#llx name=%#llx +20=%#llx +28=%#llx +30=%#llx +38=%#llx +40=%#llx +48=%#llx",
+                                n, q, o3, ovt, ocls, onm, v2r64(ob3+0x20), v2r64(ob3+0x28), v2r64(ob3+0x30), v2r64(ob3+0x38), v2r64(ob3+0x40), v2r64(ob3+0x48));
+                            n++;
+                        }
+                        v2l("[v2] L 条目扫完 n=%d", n);
+                    }
                 } else v2l("[v2] 读 W 失败");
             } else v2l("[v2] 没有 GWORLD 候选");
             // ---- 简单粗暴：把 119k 个对象每个 dump 0x400 字节到 v2_allobj.bin（离线分析用）
