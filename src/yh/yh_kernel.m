@@ -1613,6 +1613,14 @@ int yh_auto_scan(void)
                             v2r32(buf+o+16), v2r32(buf+o+20), v2r32(buf+o+24), v2r32(buf+o+28));
                         v2l("[v2]   -> pool≈%#llx", scan_lo + o - 0x491cc);
                     }
+                    if (ne == 1) {
+                        for (int q = -32; q < 0x380; q += 32) {
+                            if (o + (int64_t)q < 0 || o + (int64_t)q + 32 > (int64_t)n4) continue;
+                            v2l("[v2] SEQ+%03x: %#x %#x %#x %#x %#x %#x %#x %#x",
+                                q + 32, v2r32(buf+o+q), v2r32(buf+o+q+4), v2r32(buf+o+q+8), v2r32(buf+o+q+12),
+                                v2r32(buf+o+q+16), v2r32(buf+o+q+20), v2r32(buf+o+q+24), v2r32(buf+o+q+28));
+                        }
+                    }
                     o += 60;
                     if (ne >= 6) break;
                 }
@@ -1734,6 +1742,41 @@ int yh_auto_scan(void)
                                     v2r64(db+q), v2r64(db+q+8), v2r64(db+q+16), v2r64(db+q+24));
                             }
                         }
+                    }
+                }
+                // ---- 6. 互指对 (A off=0x28 -> B ; B off=0x20 -> A)：dump B 0x400 + 扫 TArray
+                {
+                    int ai = -1, bi = -1;
+                    for (int i = 0; i < hn && ai < 0; i++) {
+                        if (hOff[i] != 0x28) continue;
+                        for (int j = 0; j < hn; j++) {
+                            if (hOff[j] == 0x20 && hObj[j] == hPtr[i] && hPtr[j] == hObj[i]) { ai = i; bi = j; break; }
+                        }
+                    }
+                    if (ai >= 0) {
+                        uint64_t A = hObj[ai], B = hObj[bi];
+                        v2l("[v2] PAIR A=%#llx(cls=%#llx) B=%#llx(cls=%#llx)", A, hCls[ai], B, hCls[bi]);
+                        uint8_t db[0x400];
+                        if (cg_read(B, db, sizeof(db))) {
+                            for (int q = 0; q < 0x400; q += 0x20)
+                                v2l("[v2]  B+%03x: %#llx %#llx %#llx %#llx", q, v2r64(db+q), v2r64(db+q+8), v2r64(db+q+16), v2r64(db+q+24));
+                        }
+                        int ta = 0;
+                        for (int q = 0; q + 16 <= 0x400 && ta < 10; q += 8) {
+                            uint64_t p = v2r64(db + q);
+                            uint32_t cnt = v2r32(db + q + 8), cap = v2r32(db + q + 12);
+                            if (!yh_is_heap(p) || cnt < 4 || cnt > 8192 || cap < cnt || cap > cnt*8+64) continue;
+                            uint64_t e[4] = {0};
+                            if (!cg_read(p, e, sizeof(e))) continue;
+                            int good = 0; for (int k = 0; k < 4; k++) if (e[k] && yh_obj_ok(e[k])) good++;
+                            if (good < 2) continue;
+                            ta++;
+                            v2l("[v2] B TArray? off=%#x ptr=%#llx cnt=%u cap=%u e0=%#llx e1=%#llx e2=%#llx e3=%#llx",
+                                q, p, cnt, cap, e[0], e[1], e[2], e[3]);
+                        }
+                        if (!ta) v2l("[v2] B 里没扫到 TArray 候选");
+                    } else {
+                        v2l("[v2] 没找到 off=0x28/0x20 互指对");
                     }
                 }
             }
