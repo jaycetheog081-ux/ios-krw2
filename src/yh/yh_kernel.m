@@ -1603,6 +1603,42 @@ int yh_auto_scan(void)
         }
         if (bestS && bestGood >= 16) {
             v2l("[v2] 步长取 %#x (通过 %d/64)", bestS, bestGood);
+            // ---- 简单粗暴：把 119k 个对象每个 dump 0x400 字节到 v2_allobj.bin（离线分析用）
+            {
+                NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                NSString *pa = [doc stringByAppendingPathComponent:@"v2_allobj.bin"];
+                FILE *fa = fopen(pa.fileSystemRepresentation, "wb");
+                if (fa) {
+                    uint8_t *ob = malloc(0x400);
+                    uint8_t *items = malloc(256 * (uint64_t)bestS);
+                    int cnt = 0;
+                    uint32_t per2 = 0x10000;
+                    if (ob && items) {
+                        for (uint32_t c = 0; (uint64_t)c * per2 < bestNum; c++) {
+                            uint64_t cp = 0;
+                            if (!cg_read(bestChunks + (uint64_t)c * 8, &cp, 8) || !yh_is_heap(cp)) break;
+                            uint32_t remain = bestNum - c * per2;
+                            uint32_t cn = remain < per2 ? remain : per2;
+                            for (uint32_t i = 0; i < cn; i += 256) {
+                                uint32_t nn = cn - i < 256 ? cn - i : 256;
+                                if (!cg_read(cp + (uint64_t)i * (uint64_t)bestS, items, (uint64_t)nn * bestS)) break;
+                                for (uint32_t j = 0; j < nn; j++) {
+                                    uint64_t o2 = v2r64(items + (size_t)j * bestS);
+                                    if (!o2 || !yh_is_heap(o2)) continue;
+                                    if (!cg_read(o2, ob, 0x400)) continue;
+                                    fwrite(&o2, 8, 1, fa);
+                                    fwrite(ob, 1, 0x400, fa);
+                                    cnt++;
+                                }
+                            }
+                        }
+                    }
+                    if (ob) free(ob);
+                    if (items) free(items);
+                    fclose(fa);
+                    v2l("[v2] 全对象 dump v2_allobj.bin cnt=%d (每条 8+1024 B)", cnt);
+                } else v2l("[v2] 打不开 v2_allobj.bin");
+            }
             // 快照：第 0 个 chunk 的全部 item（最多 65536 项）
             {
                 uint32_t n0 = bestNum < 65536 ? bestNum : 65536;
