@@ -2227,6 +2227,7 @@ int yh_esp_probe(void)
 
     // 3) 角色
     int hits = 0;
+    uint64_t hitP[16] = {0};
     if (arr > 0xffff && cnt > 0) {
         float SW = 393.0f, SH = 852.0f;
         float pitch = crot[0] * 3.14159265f / 180.f, yaw = crot[1] * 3.14159265f / 180.f;
@@ -2257,6 +2258,7 @@ int yh_esp_probe(void)
             }
             if (!p) continue;
             hits++;
+            if (hits <= 16) hitP[hits - 1] = p;
             if (hits <= 16) {
                 float pos[3] = {0};
                 cg_read(p + 0x198, pos, 12);
@@ -2276,6 +2278,25 @@ int yh_esp_probe(void)
         }
     }
     v3l("[v3] 角色命中=%d", hits);
+    // 4) 前 3 个命中对象：扫 0..0x600 找像坐标的 float 三元组（贴近相机）
+    for (int hi = 0; hi < hits && hi < 3; hi++) {
+        uint64_t p = hitP[hi];
+        uint8_t fb[0x600];
+        if (!p || !cg_read(p, fb, sizeof(fb))) continue;
+        v3l("[v3] SCAN#%d p=%#llx", hi, p);
+        int shown = 0;
+        for (int off = 0; off + 12 <= 0x600 && shown < 12; off += 4) {
+            float a, b, c;
+            memcpy(&a, fb + off, 4); memcpy(&b, fb + off + 4, 4); memcpy(&c, fb + off + 8, 4);
+            if (!isfinite(a) || !isfinite(b) || !isfinite(c)) continue;
+            if (fabsf(a) > 300000.f || fabsf(b) > 300000.f || fabsf(c) > 300000.f) continue;
+            if (fabsf(a) < 1.f && fabsf(b) < 1.f && fabsf(c) < 1.f) continue;
+            if (fabsf(a - cpos[0]) < 80000.f && fabsf(b - cpos[1]) < 80000.f && fabsf(c - cpos[2]) < 20000.f) {
+                shown++;
+                v3l("[v3]  near+%#x %.1f %.1f %.1f", off, a, b, c);
+            }
+        }
+    }
     free(buf);
     return 0;
 }
