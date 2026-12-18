@@ -1565,39 +1565,78 @@ int yh_auto_scan(void)
                 cN[bi] = 0;
             }
 
-            // ---- 4. 前 8192 个对象：找 UWorld 候选
-            //   条件：*(o+0x30) 是堆指针 level，且 level 前 0x100 内有回指 o 的 qword
-            v2l("[v2] 扫前 8192 个对象找 UWorld…");
-            int wfound = 0, jreads = 0;
-            uint64_t maxScan = bestNum < 8192 ? bestNum : 8192;
+            // ---- 4. 全量扫 70407 个：类直方图 + 多字段回指校验找 UWorld 候选
+            v2l("[v2] 全量扫 %u 个对象…", bestNum);
+            enum { VC = 8192 };
+            static uint64_t vcA[VC]; static uint32_t vcN[VC]; static uint64_t vcS[VC];
+            int vn = 0, vfound = 0, vreads = 0, vbad = 0, lvreads = 0;
             uint8_t *ib = malloc(256 * (uint64_t)bestS);
             if (ib) {
-                for (uint64_t i = 0; i < maxScan; i += 256) {
-                    uint32_t nn = (uint32_t)((maxScan - i) < 256 ? (maxScan - i) : 256);
-                    if (!cg_read(c0 + i * (uint64_t)bestS, ib, (uint64_t)nn * bestS)) break;
-                    for (uint32_t j = 0; j < nn; j++) {
-                        uint64_t o = v2r64(ib + (size_t)j * bestS);
-                        if (!o || !yh_is_heap(o)) continue;
-                        uint64_t lvl = 0;
-                        jreads++;
-                        if (!cg_read(o + 0x30, &lvl, 8)) continue;
-                        uint64_t ln = 0;
-                        if (!yh_heap_norm(lvl, &ln)) continue;
-                        uint8_t lb[0x100];
-                        if (!cg_read(ln, lb, sizeof(lb))) continue;
-                        int back = 0;
-                        for (int q = 0; q + 8 <= 0x100; q += 8) if (v2r64(lb + q) == o) { back = 1; break; }
-                        if (back) {
-                            wfound++;
-                            uint64_t cls = 0; cg_read(o + 0x10, &cls, 8);
-                            v2l("[v2] World候选#%d o=%#llx lvl=%#llx cls=%#llx (reads=%d)",
-                                wfound, o, ln, cls, jreads);
+                uint32_t vper = 0x10000;
+                for (uint32_t c = 0; (uint64_t)c * vper < bestNum; c++) {
+                    uint64_t cp = 0;
+                    if (!cg_read(bestChunks + (uint64_t)c * 8, &cp, 8) || !yh_is_heap(cp)) break;
+                    uint32_t remain = bestNum - c * vper;
+                    uint32_t cnt = remain < vper ? remain : vper;
+                    for (uint32_t i = 0; i < cnt; i += 256) {
+                        uint32_t nn = cnt - i < 256 ? cnt - i : 256;
+                        if (!cg_read(cp + (uint64_t)i * (uint64_t)bestS, ib, (uint64_t)nn * bestS)) break;
+                        for (uint32_t j = 0; j < nn; j++) {
+                            uint64_t o = v2r64(ib + (size_t)j * bestS);
+                            if (!o || !yh_is_heap(o)) continue;
+                            uint8_t ob[0x50];
+                            vreads++;
+                            if (!cg_read(o, ob, sizeof(ob))) { vbad++; continue; }
+                            uint64_t cls = v2r64(ob + 0x10);
+                            if (cls) {
+                                int k; for (k = 0; k < vn; k++) if (vcA[k] == cls) break;
+                                if (k == vn && vn < VC) { vcA[vn] = cls; vcN[vn] = 0; vcS[vn] = o; vn++; }
+                                if (k < VC) vcN[k]++;
+                            }
+                            static const int woffs[] = {0x28, 0x30, 0x38, 0x40, 0x48};
+                            for (int s = 0; s < 5 && vfound < 8 && lvreads < 60000; s++) {
+                                uint64_t v = v2r64(ob + woffs[s]);
+                                uint64_t ln = 0;
+                                if (!yh_heap_norm(v, &ln)) continue;
+                                uint8_t lb[0x100];
+                                lvreads++;
+                                if (!cg_read(ln, lb, sizeof(lb))) continue;
+                                int back = 0;
+                                for (int q = 0; q + 8 <= 0x100; q += 8) if (v2r64(lb + q) == o) { back = 1; break; }
+                                if (back) {
+                                    vfound++;
+                                    v2l("[v2] World候选#%d o=%#llx off=%#x ptr=%#llx cls=%#llx",
+                                        vfound, o, woffs[s], ln, cls);
+                                    break;
+                                }
+                            }
                         }
                     }
+                    v2l("[v2] chunk%u 完 reads=%d bad=%d 类=%d 候选=%d lvreads=%d", c, vreads, vbad, vn, vfound, lvreads);
                 }
                 free(ib);
             }
-            v2l("[v2] 前 %llu 个对象扫完 found=%d reads=%d", (unsigned long long)maxScan, wfound, jreads);
+            v2l("[v2] 全量扫完 reads=%d 坏=%d 类=%d World候选=%d lvreads=%d",
+                vreads, vbad, vn, vfound, lvreads);
+            {
+                int c1 = 0, c14 = 0, c58 = 0;
+                for (int k = 0; k < vn; k++) { if (vcN[k] == 1) c1++; else if (vcN[k] <= 4) c14++; else if (vcN[k] <= 8) c58++; }
+                v2l("[v2] 类规模: n=1:%d n2-4:%d n5-8:%d", c1, c14, c58);
+                int pr = 0;
+                for (int k = 0; k < vn && pr < 16; k++) {
+                    if (vcN[k] >= 2 && vcN[k] <= 8) {
+                        pr++;
+                        v2l("[v2] 小类 cls=%#llx n=%u 样本=%#llx", vcA[k], vcN[k], vcS[k]);
+                    }
+                }
+            }
+            for (int t = 0; t < 12; t++) {
+                int bi = -1;
+                for (int k = 0; k < vn; k++) if (vcN[k] && (bi < 0 || vcN[k] > vcN[bi])) bi = k;
+                if (bi < 0) break;
+                v2l("[v2] 类#%d cls=%#llx n=%u 样本=%#llx", t, vcA[bi], vcN[bi], vcS[bi]);
+                vcN[bi] = 0;
+            }
         }
         if (sm) free(sm);
     }
