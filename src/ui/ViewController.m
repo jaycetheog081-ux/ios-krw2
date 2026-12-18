@@ -164,9 +164,7 @@ static void out_line(const char *s) {
         snprintf(b, sizeof(b), "目标已选：%s (pid=%d)", [d[@"name"] UTF8String], pid);
         out_line(b);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            out_line("[v2] 开始自动定位…");
-            yh_auto_scan();
-            out_line("[v2] 自动定位结束");
+            yh_esp_probe();
         });
     } else {
         snprintf(b, sizeof(b), "选进程失败：%s (pid=%d)", [d[@"name"] UTF8String], pid);
@@ -209,11 +207,7 @@ static void out_line(const char *s) {
         // 自动列出正在运行的 App 进程
         h5_list_apps();
 
-        // 弹 H5GG 面板
         dispatch_async(dispatch_get_main_queue(), ^{
-            h5_attach_and_show();
-            UIWindow *w = self.view.window;
-            if (w) [w makeKeyWindow];
             self.running = NO;
         });
     });

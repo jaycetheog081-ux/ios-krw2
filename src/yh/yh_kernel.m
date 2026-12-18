@@ -1419,7 +1419,9 @@ int yh_scan_key(void)
 
 #pragma mark - 自动定位 v2（不认旧偏移，结构自校验）
 
+static int g_v2_quiet = 1;
 static void v2l(const char *fmt, ...) {
+    if (g_v2_quiet) return;
     char b[640];
     va_list ap; va_start(ap, fmt);
     vsnprintf(b, sizeof(b), fmt, ap);
@@ -2148,6 +2150,132 @@ int yh_auto_scan(void)
             if (!mh) v2l("[v19] 矩阵没找到");
         }
     }
+    free(buf);
+    return 0;
+}
+
+#pragma mark - 干净版 ESP 探测（v3 日志）
+
+static void v3l(const char *fmt, ...) {
+    char b[640];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    char line[700];
+    snprintf(line, sizeof(line), "%s\n", b);
+    log_write(line);
+}
+
+int yh_esp_probe(void)
+{
+    uint64_t base = cg_unity_base();
+    if (!base) { v3l("[v3] base=0"); return -1; }
+    yh_seg segs[32];
+    int ns = yh_parse_macho(base, segs, 32);
+    if (ns <= 0) { v3l("[v3] 段表失败"); return -2; }
+    uint64_t dlo = 0, dhi = 0;
+    for (int i = 0; i < ns; i++) {
+        if (!strcmp(segs[i].name, "__DATA")) {
+            dlo = base + (segs[i].vmaddr - 0x100000000ULL);
+            dhi = dlo + segs[i].vmsize;
+        }
+    }
+    if (!dlo) { v3l("[v3] 没 __DATA"); return -3; }
+    g_img_lo = base;
+    g_img_hi = dlo;
+    g_data_lo = dlo; g_data_hi = dhi;
+
+    uint64_t scan_lo = dlo + 0x11bf000ULL, scan_hi = dhi;
+    uint64_t span = scan_hi - scan_lo;
+    uint8_t *buf = malloc((size_t)span);
+    if (!buf) return -4;
+    for (uint64_t a = 0; a < span; a += 0x4000) {
+        uint64_t n = span - a < 0x4000 ? span - a : 0x4000;
+        if (!cg_read(scan_lo + a, buf + a, n)) { }
+    }
+
+    // 1) 世界链：slot → p1 → +0x70 → p2 → +0x70 → w，且 *(lv+0xB8)==w
+    uint64_t p1 = 0, w = 0;
+    for (uint64_t o = 0; o + 8 <= span && !w; o += 8) {
+        uint64_t v = v2r64(buf + o);
+        if (v < 0x100000000ULL || v >= 0x800000000ULL || (v & 7)) continue;
+        uint64_t q1 = 0, q2 = 0, lv0 = 0, ow = 0;
+        if (!cg_read(v + 0x70, &q1, 8) || !yh_is_heap(q1)) continue;
+        if (!cg_read(q1 + 0x70, &q2, 8) || !yh_is_heap(q2)) continue;
+        if (!cg_read(q2 + 0x30, &lv0, 8) || !yh_is_heap(lv0)) continue;
+        if (!cg_read(lv0 + 0xB8, &ow, 8) || ow != q2) continue;
+        p1 = v; w = q2;
+    }
+    if (!w) { v3l("[v3] 世界链没找到"); free(buf); return -5; }
+    uint64_t lv = 0, arr = 0; uint32_t cnt = 0;
+    cg_read(w + 0x30, &lv, 8);
+    if (lv) { cg_read(lv + 0x98, &arr, 8); cg_read(lv + 0xa0, &cnt, 4); }
+    v3l("[v3] W=%#llx lv=%#llx actors=%#llx cnt=%u", w, lv, arr, cnt);
+
+    // 2) 相机
+    uint64_t pc = 0, self = 0, cam = 0;
+    cg_read(p1 + 0x30, &pc, 8);
+    if (pc) {
+        cg_read(pc + 0x2F8, &self, 8);
+        if (!yh_is_heap(self)) cg_read(pc + 0x348, &self, 8);
+        cg_read(pc + 0x360, &cam, 8);
+    }
+    float cpos[3] = {0}, crot[3] = {0}, cfov = 0;
+    if (cam) { cg_read(cam + 0x1BE0, cpos, 12); cg_read(cam + 0x1BF8, crot, 12); cg_read(cam + 0x1C04, &cfov, 4); }
+    v3l("[v3] pc=%#llx self=%#llx cam=%#llx", pc, self, cam);
+    v3l("[v3] CAM pos=%.1f,%.1f,%.1f rot=%.1f,%.1f,%.1f fov=%.1f", cpos[0], cpos[1], cpos[2], crot[0], crot[1], crot[2], cfov);
+
+    // 3) 角色
+    int hits = 0;
+    if (arr > 0xffff && cnt > 0) {
+        float SW = 393.0f, SH = 852.0f;
+        float pitch = crot[0] * 3.14159265f / 180.f, yaw = crot[1] * 3.14159265f / 180.f;
+        float cY = cosf(yaw), sY = sinf(yaw), cP = cosf(pitch), sP = sinf(pitch);
+        float fx = cP * cY, fy = cP * sY, fz = sP;
+        float rx = -sY, ry = cY, rz = 0;
+        float stdv = -sP * cY, uy = -sP * sY, uz = cP;
+        float tf = (SW * 0.5f) / tanf(cfov * 3.14159265f / 360.f);
+        int diag = 0;
+        for (int i = 0; i < (int)cnt && i < 4000; i++) {
+            uint64_t raw = 0;
+            if (!cg_read(arr + (uint64_t)i * 8, &raw, 8)) break;
+            uint64_t cc[3] = { raw, 0, 0 };
+            if (yh_is_heap(raw)) { cg_read(raw + 0x48, &cc[1], 8); cg_read(raw + 0x328, &cc[2], 8); }
+            if (hits == 0 && i < 3) {
+                for (int k = 0; k < 3; k++) {
+                    float ff = -1.f;
+                    if (cc[k] > 0x10000000ULL) cg_read(cc[k] + 0x3FC, &ff, 4);
+                    if (diag < 9) { diag++; v3l("[v3] 诊断 i=%d k=%d raw=%#llx p=%#llx fc=%g", i, k, raw, cc[k], ff); }
+                }
+            }
+            uint64_t p = 0;
+            for (int k = 0; k < 3; k++) {
+                if (cc[k] < 0x10000000ULL || (cc[k] & 3)) continue;
+                float fc = 0;
+                if (!cg_read(cc[k] + 0x3FC, &fc, 4)) continue;
+                if (fabsf(fc - 58.0f) <= 0.5f) { p = cc[k]; break; }
+            }
+            if (!p) continue;
+            hits++;
+            if (hits <= 16) {
+                float pos[3] = {0};
+                cg_read(p + 0x198, pos, 12);
+                float dx = pos[0] - cpos[0], dy = pos[1] - cpos[1], dz = pos[2] - cpos[2];
+                float dR = dx * rx + dy * ry + dz * rz;
+                float dU = dx * stdv + dy * uy + dz * uz;
+                float dF = dx * fx + dy * fy + dz * fz;
+                uint32_t team = 0; cg_read(p + 0x4C0, &team, 4);
+                if (dF > 1.0f) {
+                    float sx = SW * 0.5f + dR / dF * tf;
+                    float sy = SH * 0.5f - dU / dF * tf;
+                    v3l("[v3] ACT%d p=%#llx pos=%.0f,%.0f,%.0f team=%u 屏=%.0f,%.0f dF=%.0f", hits, p, pos[0], pos[1], pos[2], team, sx, sy, dF);
+                } else {
+                    v3l("[v3] ACT%d p=%#llx pos=%.0f,%.0f,%.0f team=%u 背后 dF=%.0f", hits, p, pos[0], pos[1], pos[2], team, dF);
+                }
+            }
+        }
+    }
+    v3l("[v3] 角色命中=%d", hits);
     free(buf);
     return 0;
 }

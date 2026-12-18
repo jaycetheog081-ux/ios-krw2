@@ -48,7 +48,8 @@ void     ds_set_log_callback(ds_progress_cb cb);
 int yh_probe_target(const char *name);
 int yh_pak_apply(int useEsp);   // 1=内透  0=原厂
 int yh_scan_key(void);           // 扫 CodeV 内存找 pak AES key
-int yh_auto_scan(void);          // v2 自动定位 FUObjectArray（结构自校验）
+int yh_auto_scan(void);
+int yh_esp_probe(void);          // v2 自动定位 FUObjectArray（结构自校验）
 
 // ---------- kernelcache ----------
 
