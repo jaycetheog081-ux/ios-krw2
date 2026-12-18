@@ -1503,10 +1503,10 @@ int yh_auto_scan(void)
     }
     v2l("[v2] 取 FUObjectArray @%#llx NumElements=%u", bestP, bestNum);
 
-    // ---- 2.4 扫 bss 里的全局 heap 指针 → 逐个看目标对象头（找 GWorld / GEngine 这类全局）
+    // ---- 2.4 扫 bss 里的全局 heap 指针（全量）→ 目标对象头 + World 回指检查
     {
-        int gp = 0, gob = 0;
-        for (uint64_t o = 0; o + 8 <= span && gp < 3000; o += 8) {
+        int gp = 0, gob = 0, gprinted = 0, gworld = 0;
+        for (uint64_t o = 0; o + 8 <= span && gp < 200000; o += 8) {
             uint64_t v = v2r64(buf + o);
             if (v < 0x100000000ULL || v >= 0x800000000ULL || (v & 7)) continue;
             gp++;
@@ -1519,13 +1519,30 @@ int yh_auto_scan(void)
             uint64_t cvt = 0;
             if (!cg_read(cls, &cvt, 8) || !yh_in_text_pac(cvt)) continue;
             gob++;
-            if (gob <= 60) {
-                v2l("[v2] G#%d slot=%#llx -> obj=%#llx vt=%#llx cls=%#llx name=%#llx +20=%#llx +28=%#llx +30=%#llx +38=%#llx +40=%#llx +48=%#llx",
-                    gob, scan_lo + o, v, vt, cls, v2r64(hb + 0x18),
-                    v2r64(hb+0x20), v2r64(hb+0x28), v2r64(hb+0x30), v2r64(hb+0x38), v2r64(hb+0x40), v2r64(hb+0x48));
+            if (gprinted < 150) {
+                gprinted++;
+                v2l("[v2] G#%d slot=%#llx -> obj=%#llx cls=%#llx name=%#llx +20=%#llx +30=%#llx +40=%#llx",
+                    gprinted, scan_lo + o, v, cls, v2r64(hb + 0x18),
+                    v2r64(hb+0x20), v2r64(hb+0x30), v2r64(hb+0x40));
+            }
+            // World 回指：obj+0x30 → 堆对象，其前 0x100 内有回指 obj 的 qword
+            uint64_t lv = v2r64(hb + 0x30);
+            uint64_t ln = 0;
+            if (yh_heap_norm(lv, &ln)) {
+                uint8_t lb[0x100];
+                if (cg_read(ln, lb, sizeof(lb))) {
+                    for (int q = 0; q + 8 <= 0x100; q += 8) {
+                        if (v2r64(lb + q) == v) {
+                            gworld++;
+                            v2l("[v2] GWORLD? slot=%#llx obj=%#llx cls=%#llx name=%#llx lvl=%#llx back@+%#x",
+                                scan_lo + o, v, cls, v2r64(hb + 0x18), ln, q);
+                            break;
+                        }
+                    }
+                }
             }
         }
-        v2l("[v2] bss 全局指针扫描完 slots=%d 像UObject的=%d", gp, gob);
+        v2l("[v2] bss 全局指针扫描完 slots=%d 像UObject的=%d 打印=%d GWORLD?=%d", gp, gob, gprinted, gworld);
     }
 
     // ---- 2.5 落盘快照（离线分析）：v2_bss.bin = 扫的内存区；v2_meta.txt 地址
