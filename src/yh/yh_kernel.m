@@ -2351,12 +2351,14 @@ static uint64_t esp_locate_p1(void)
 
 int yh_esp_start(void)
 {
+    g_RC_verbose = false;
     g_esp_p1 = esp_locate_p1();
     return g_esp_p1 ? 0 : -1;
 }
 
 int yh_esp_frame(float *out, int maxBoxes)
 {
+    g_RC_verbose = false;
     if (!g_esp_p1 || !out || maxBoxes <= 0) return -1;
     uint64_t p1 = g_esp_p1, p2 = 0, w = 0, lv = 0, arr = 0, pc = 0, cam = 0, self = 0;
     uint32_t cnt = 0;
