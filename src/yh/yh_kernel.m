@@ -1452,7 +1452,7 @@ int yh_auto_scan(void)
     if (!dlo || dhi <= dlo) { v2l("[v2] 没拿到 __DATA"); return -3; }
 
     // 这版 __bss 起点 = __DATA+0x1334400；只扫尾部 bss+common（约 4.8MB，约 293 页）
-    uint64_t scan_lo = dlo + 0x1334000ULL, scan_hi = dhi;
+    uint64_t scan_lo = dlo + 0x11bf000ULL, scan_hi = dhi;   // 含 __data + __bss + __common
     uint64_t span = scan_hi - scan_lo;
     const uint64_t PG = 0x4000;
     uint32_t npages = (uint32_t)((span + PG - 1) / PG);
@@ -1563,6 +1563,33 @@ int yh_auto_scan(void)
                 cg_read(cA[bi] + 0x20, &nm, 8);
                 v2l("[v2] 类#%d cls=%#llx n=%u vt=%#llx name=%#llx", t, cA[bi], cN[bi], vt, nm);
                 cN[bi] = 0;
+            }
+
+            // ---- 3.5 FNamePool 候选扫描（+0xcc 掩码 / +0xd0 / +0xd8 堆指针 / EName 表）
+            {
+                int npc = 0;
+                for (uint64_t o = 0; o + 0x491d0 <= span; o += 8) {
+                    uint32_t mask = v2r32(buf + o + 0xcc);
+                    if (mask < 0xff || mask > 0xfffff) continue;
+                    if ((mask & (mask + 1)) != 0) continue;
+                    uint64_t p0 = v2r64(buf + o + 0xd0), p1 = v2r64(buf + o + 0xd8);
+                    if (!yh_is_heap(p0) || !yh_is_heap(p1)) continue;
+                    npc++;
+                    v2l("[v2] Pool候选#%d @%#llx mask=%#x +d0=%#llx +d8=%#llx",
+                        npc, scan_lo + o, mask, p0, p1);
+                    uint32_t names[12] = {0};
+                    memcpy(names, buf + o + 0x491cc, sizeof(names));
+                    v2l("[v2]   ename12: %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x",
+                        names[0], names[1], names[2], names[3], names[4], names[5],
+                        names[6], names[7], names[8], names[9], names[10], names[11]);
+                    uint32_t bk[4] = {0};
+                    if (cg_read(p0, bk, sizeof(bk)))
+                        v2l("[v2]   bucket0-3: %#x %#x %#x %#x", bk[0], bk[1], bk[2], bk[3]);
+                    uint64_t ex = 0;
+                    if (cg_read(p1, &ex, 8)) v2l("[v2]   +d8首qword=%#llx", ex);
+                    if (npc >= 6) break;
+                }
+                if (!npc) v2l("[v2] FNamePool 候选 0 个");
             }
 
             // ---- 4. 全量扫 70407 个：类直方图 + 多字段回指校验找 UWorld 候选
