@@ -2157,6 +2157,7 @@ int yh_auto_scan(void)
 
 static uint64_t g_esp_p1 = 0;
 static uint64_t g_esp_w = 0;
+static int esp_pick_arr(uint64_t w, uint64_t lv, uint64_t *arrOut, uint32_t *cntOut, int *srcOut);
 
 #pragma mark - 干净版 ESP 探测（v3 日志）
 
