@@ -119,8 +119,6 @@ int h5_list_apps(void)
                 }
             }
             if (disp) {
-                snprintf(lb, sizeof(lb), "[进程] %d  %s\n", pid, disp.UTF8String);
-                log_write(lb);
                 [arr addObject:@{@"pid": @(pid), @"name": disp}];
                 n++;
             }
@@ -134,10 +132,10 @@ int h5_list_apps(void)
     return n;
 }
 
-// 输入 pid → 把 H5GG 的目标设成该进程
+// 输入 pid → 设置目标进程（不走 H5GG，直接走内核跨进程读）
 int h5_select_pid(int pid)
 {
-    return h5gg_set_target_pid(pid) ? 1 : 0;
+    return h5kr_set_target_pid(pid) ? 1 : 0;
 }
 
 static uint32_t h5_rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }

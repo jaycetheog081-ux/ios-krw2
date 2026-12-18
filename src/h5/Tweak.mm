@@ -474,6 +474,7 @@ int memorystatus_control(uint32_t command, pid_t pid, uint32_t flags, void *buff
 //初始化函数, 插件加载后系统自动调用
 static void __attribute__((constructor)) _init_()
 {
+    return;   // ios-krw2: 不再启动 H5GG 悬浮窗（H5GG UI 线程不跑）
     struct dl_info di={0};
     dladdr((void*)_init_, &di);
 
