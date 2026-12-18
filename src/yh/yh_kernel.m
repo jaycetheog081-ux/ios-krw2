@@ -1514,6 +1514,19 @@ int yh_auto_scan(void)
                 fclose(f);
                 v2l("[v2] 快照 v2_bss.bin 已写 %llu B (scan_lo=%#llx)", (unsigned long long)span, scan_lo);
             } else v2l("[v2] 写 v2_bss.bin 失败");
+            // 加密页（0x1015fe000 那 4KB）从内存 dump 出来（内存里是已解密的）
+            {
+                uint8_t *pg = malloc(0x4000);
+                if (pg) {
+                    if (cg_read(base + 0x15fd000ULL, pg, 0x3000)) {
+                        NSString *p3 = [doc stringByAppendingPathComponent:@"v2_page.bin"];
+                        FILE *f3 = fopen(p3.fileSystemRepresentation, "wb");
+                        if (f3) { fwrite(pg, 1, 0x3000, f3); fclose(f3);
+                            v2l("[v2] 快照 v2_page.bin 已写 12288 B (base+0x15fd000)"); }
+                    } else v2l("[v2] 读 base+0x15fd000 失败");
+                    free(pg);
+                }
+            }
             NSString *pm = [doc stringByAppendingPathComponent:@"v2_meta.txt"];
             FILE *fm = fopen(pm.fileSystemRepresentation, "w");
             if (fm) {
