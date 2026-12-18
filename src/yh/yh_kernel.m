@@ -1504,6 +1504,7 @@ int yh_auto_scan(void)
     v2l("[v2] 取 FUObjectArray @%#llx NumElements=%u", bestP, bestNum);
 
     // ---- 2.4 扫 bss 里的全局 heap 指针（全量）→ 目标对象头 + World 回指检查
+    static uint64_t g_gw_obj = 0, g_gw_slot = 0;
     {
         int gp = 0, gob = 0, gprinted = 0, gworld = 0;
         for (uint64_t o = 0; o + 8 <= span && gp < 200000; o += 8) {
@@ -1534,6 +1535,7 @@ int yh_auto_scan(void)
                     for (int q = 0; q + 8 <= 0x100; q += 8) {
                         if (v2r64(lb + q) == v) {
                             gworld++;
+                            if (!g_gw_obj) { g_gw_obj = v; g_gw_slot = scan_lo + o; }
                             v2l("[v2] GWORLD? slot=%#llx obj=%#llx cls=%#llx name=%#llx lvl=%#llx back@+%#x",
                                 scan_lo + o, v, cls, v2r64(hb + 0x18), ln, q);
                             break;
@@ -1603,6 +1605,40 @@ int yh_auto_scan(void)
         }
         if (bestS && bestGood >= 16) {
             v2l("[v2] 步长取 %#x (通过 %d/64)", bestS, bestGood);
+            // ---- GWORLD 链：W 0x400 → L=*(W+0x30) 0x400 → W/L 里扫 TArray
+            if (g_gw_obj) {
+                uint64_t W = g_gw_obj;
+                uint8_t wb[0x400], lb2[0x400];
+                v2l("[v2] GW W=%#llx (slot %#llx)", W, g_gw_slot);
+                if (cg_read(W, wb, sizeof(wb))) {
+                    for (int q = 0; q < 0x400; q += 0x20)
+                        v2l("[v2] W+%03x: %#llx %#llx %#llx %#llx", q, v2r64(wb+q), v2r64(wb+q+8), v2r64(wb+q+16), v2r64(wb+q+24));
+                    uint64_t L = v2r64(wb + 0x30);
+                    v2l("[v2] GW L=*(W+0x30)=%#llx", L);
+                    if (cg_read(L, lb2, sizeof(lb2))) {
+                        for (int q = 0; q < 0x400; q += 0x20)
+                            v2l("[v2] L+%03x: %#llx %#llx %#llx %#llx", q, v2r64(lb2+q), v2r64(lb2+q+8), v2r64(lb2+q+16), v2r64(lb2+q+24));
+                    } else v2l("[v2] 读 L 失败");
+                    for (int z = 0; z < 2; z++) {
+                        uint8_t *bb = z ? lb2 : wb;
+                        int ta = 0;
+                        for (int q = 0; q + 16 <= 0x400 && ta < 16; q += 8) {
+                            uint64_t p = v2r64(bb + q);
+                            uint32_t cnt = v2r32(bb + q + 8), cap = v2r32(bb + q + 12);
+                            if (!yh_is_heap(p) || cnt < 2 || cnt > 4096 || cap < cnt || cap > cnt * 8 + 256) continue;
+                            uint64_t e[4] = {0};
+                            if (!cg_read(p, e, sizeof(e))) continue;
+                            int good = 0; for (int k = 0; k < 4; k++) if (e[k] && yh_obj_ok(e[k])) good++;
+                            if (good < 2) continue;
+                            ta++;
+                            uint64_t c4 = 0; cg_read(e[0] + 0x10, &c4, 8);
+                            v2l("[v2] %s TArray? off=%#x ptr=%#llx cnt=%u cap=%u e0=%#llx e0cls=%#llx e1=%#llx e2=%#llx e3=%#llx",
+                                z ? "L" : "W", q, p, cnt, cap, e[0], c4, e[1], e[2], e[3]);
+                        }
+                        v2l("[v2] %s TArray 扫完 hits=%d", z ? "L" : "W", ta);
+                    }
+                } else v2l("[v2] 读 W 失败");
+            } else v2l("[v2] 没有 GWORLD 候选");
             // ---- 简单粗暴：把 119k 个对象每个 dump 0x400 字节到 v2_allobj.bin（离线分析用）
             {
                 NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
