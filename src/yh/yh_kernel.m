@@ -2211,11 +2211,11 @@ int yh_esp_probe(void)
         p1 = v; w = q2;
     }
     if (!w) { v3l("[v3] 世界链没找到"); free(buf); return -5; }
-    uint64_t lv = 0, arr = 0; uint32_t cnt = 0;
+    uint64_t lv = 0, arr = 0; uint32_t cnt = 0; int src = -1;
     cg_read(w + 0x30, &lv, 8);
-    if (lv) { cg_read(lv + 0x98, &arr, 8); cg_read(lv + 0xa0, &cnt, 4); }
+    if (lv) esp_pick_arr(w, lv, &arr, &cnt, &src);
     g_esp_p1 = p1; g_esp_w = w;
-    v3l("[v3] W=%#llx lv=%#llx actors=%#llx cnt=%u", w, lv, arr, cnt);
+    v3l("[v3] W=%#llx lv=%#llx actors=%#llx cnt=%u 源=%d", w, lv, arr, cnt, src);
 
     // 2) 相机
     uint64_t pc = 0, self = 0, cam = 0;
@@ -2287,6 +2287,29 @@ int yh_esp_probe(void)
     return 0;
 }
 
+static int esp_pick_arr(uint64_t w, uint64_t lv, uint64_t *arrOut, uint32_t *cntOut, int *srcOut)
+{
+    uint64_t lv38 = 0, gsA = 0;
+    cg_read(w + 0x38, &lv38, 8);
+    cg_read(w + 0x1C0, &gsA, 8);
+    const uint64_t base[5] = { lv, lv, lv38, lv38, gsA };
+    const uint32_t oa[5] = { 0x98, 0xa8, 0x98, 0x568, 0x2E0 };
+    const uint32_t oc[5] = { 0xa0, 0xb0, 0xa0, 0x570, 0x2E8 };
+    for (int i = 0; i < 5; i++) {
+        if (!base[i]) continue;
+        uint64_t a = 0; uint32_t c = 0;
+        if (!cg_read(base[i] + oa[i], &a, 8)) continue;
+        if (!cg_read(base[i] + oc[i], &c, 4)) continue;
+        if (a > 0xffffULL && a < 0x800000000ULL && c > 0 && c < 5000) {
+            if (arrOut) *arrOut = a;
+            if (cntOut) *cntOut = c;
+            if (srcOut) *srcOut = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static uint64_t esp_locate_p1(void)
 {
     uint64_t base = cg_unity_base();
@@ -2339,8 +2362,7 @@ int yh_esp_frame(float *out, int maxBoxes)
     if (!cg_read(p1 + 0x70, &p2, 8) || !yh_is_heap(p2)) return -1;
     if (!cg_read(p2 + 0x70, &w, 8) || !yh_is_heap(w)) return -1;
     if (!cg_read(w + 0x30, &lv, 8) || !yh_is_heap(lv)) return -1;
-    if (!cg_read(lv + 0x98, &arr, 8) || !yh_is_heap(arr)) return -1;
-    if (!cg_read(lv + 0xa0, &cnt, 4) || cnt == 0 || cnt > 2000) return -1;
+    if (!esp_pick_arr(w, lv, &arr, &cnt, 0)) return -1;
     if (!cg_read(p1 + 0x30, &pc, 8) || !yh_is_heap(pc)) return -1;
     cg_read(pc + 0x2F8, &self, 8);
     if (!cg_read(pc + 0x360, &cam, 8) || !yh_is_heap(cam)) return -1;

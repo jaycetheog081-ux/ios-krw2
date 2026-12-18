@@ -240,6 +240,13 @@ static void out_line(const char *s) {
 - (void)espTick {
     int n = yh_esp_frame(g_espBoxes, 32);
     g_espBoxN = n > 0 ? n : 0;
+    static int lastN = -2;
+    if (n != lastN) {
+        lastN = n;
+        char b[64];
+        snprintf(b, sizeof(b), "[v3] 框数=%d", n > 0 ? n : 0);
+        out_line(b);
+    }
     [self.espView setNeedsDisplay];
 }
 
