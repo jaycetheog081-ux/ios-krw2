@@ -1608,21 +1608,21 @@ int yh_auto_scan(void)
             // ---- GWORLD 链：W 0x400 → L=*(W+0x30) 0x400 → W/L 里扫 TArray
             if (g_gw_obj) {
                 uint64_t W = g_gw_obj;
-                uint8_t wb[0x400], lb2[0x400];
+                static uint8_t wb[0x800], lb2[0x800];
                 v2l("[v2] GW W=%#llx (slot %#llx)", W, g_gw_slot);
                 if (cg_read(W, wb, sizeof(wb))) {
-                    for (int q = 0; q < 0x400; q += 0x20)
+                    for (int q = 0; q < 0x800; q += 0x20)
                         v2l("[v2] W+%03x: %#llx %#llx %#llx %#llx", q, v2r64(wb+q), v2r64(wb+q+8), v2r64(wb+q+16), v2r64(wb+q+24));
                     uint64_t L = v2r64(wb + 0x30);
                     v2l("[v2] GW L=*(W+0x30)=%#llx", L);
                     if (cg_read(L, lb2, sizeof(lb2))) {
-                        for (int q = 0; q < 0x400; q += 0x20)
+                        for (int q = 0; q < 0x800; q += 0x20)
                             v2l("[v2] L+%03x: %#llx %#llx %#llx %#llx", q, v2r64(lb2+q), v2r64(lb2+q+8), v2r64(lb2+q+16), v2r64(lb2+q+24));
                     } else v2l("[v2] 读 L 失败");
                     for (int z = 0; z < 2; z++) {
                         uint8_t *bb = z ? lb2 : wb;
                         int ta = 0;
-                        for (int q = 0; q + 16 <= 0x400 && ta < 16; q += 8) {
+                        for (int q = 0; q + 16 <= 0x800 && ta < 32; q += 8) {
                             uint64_t p = v2r64(bb + q);
                             uint32_t cnt = v2r32(bb + q + 8), cap = v2r32(bb + q + 12);
                             if (!yh_is_heap(p) || cnt < 2 || cnt > 4096 || cap < cnt || cap > cnt * 8 + 256) continue;
