@@ -1503,6 +1503,27 @@ int yh_auto_scan(void)
     }
     v2l("[v2] 取 FUObjectArray @%#llx NumElements=%u", bestP, bestNum);
 
+    // ---- 2.5 落盘快照（离线分析）：v2_bss.bin = 扫的内存区；v2_meta.txt 地址
+    {
+        NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (doc.length) {
+            NSString *p1 = [doc stringByAppendingPathComponent:@"v2_bss.bin"];
+            FILE *f = fopen(p1.fileSystemRepresentation, "wb");
+            if (f) {
+                fwrite(buf, 1, (size_t)span, f);
+                fclose(f);
+                v2l("[v2] 快照 v2_bss.bin 已写 %llu B (scan_lo=%#llx)", (unsigned long long)span, scan_lo);
+            } else v2l("[v2] 写 v2_bss.bin 失败");
+            NSString *pm = [doc stringByAppendingPathComponent:@"v2_meta.txt"];
+            FILE *fm = fopen(pm.fileSystemRepresentation, "w");
+            if (fm) {
+                fprintf(fm, "base=%#llx scan_lo=%#llx scan_hi=%#llx span=%llu uoa=%#llx chunks=%#llx num=%u\n",
+                        base, scan_lo, scan_hi, span, bestP, bestChunks, bestNum);
+                fclose(fm);
+            }
+        }
+    }
+
     // ---- 2. 验证 chunks[0]
     uint64_t c0 = 0;
     int c0ok = cg_read(bestChunks, &c0, 8) && yh_is_heap(c0);
@@ -1527,6 +1548,20 @@ int yh_auto_scan(void)
         }
         if (bestS && bestGood >= 16) {
             v2l("[v2] 步长取 %#x (通过 %d/64)", bestS, bestGood);
+            // 快照：第 0 个 chunk 的全部 item（最多 65536 项）
+            {
+                uint32_t n0 = bestNum < 65536 ? bestNum : 65536;
+                uint64_t bytes = (uint64_t)n0 * (uint64_t)bestS;
+                uint8_t *ob = malloc((size_t)bytes);
+                if (ob && cg_read(c0, ob, bytes)) {
+                    NSString *doc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                    NSString *p2 = [doc stringByAppendingPathComponent:@"v2_objs0.bin"];
+                    FILE *f = fopen(p2.fileSystemRepresentation, "wb");
+                    if (f) { fwrite(ob, 1, (size_t)bytes, f); fclose(f);
+                        v2l("[v2] 快照 v2_objs0.bin 已写 %llu B (n=%u stride=%#x)", (unsigned long long)bytes, n0, bestS); }
+                }
+                if (ob) free(ob);
+            }
             // 前 3 个对象细节：vt | flags | idx | cls | outer | name
             int pr = 0;
             for (int k = 0; k < 64 && pr < 3; k++) {
