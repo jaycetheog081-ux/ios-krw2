@@ -1591,6 +1591,34 @@ int yh_auto_scan(void)
                 }
                 if (!npc) v2l("[v2] FNamePool 候选 0 个");
             }
+            // ---- 3.6 直接找 EName 表：一串递增的 u32 FName id（EName 初始化按顺序插入）
+            {
+                int ne = 0;
+                uint64_t n4 = span & ~3ULL;
+                int maxruns = 0;
+                for (uint64_t o = 0; o + 64 <= n4; o += 4) {
+                    uint32_t a0 = v2r32(buf + o);
+                    if (a0 == 0 || a0 > 4000000) continue;
+                    int ok = 1; uint32_t prev = a0;
+                    for (int k = 1; k < 16; k++) {
+                        uint32_t v = v2r32(buf + o + (uint64_t)k * 4);
+                        if (v <= prev || v - prev > 200 || v > 4000000) { ok = 0; break; }
+                        prev = v;
+                    }
+                    if (!ok) continue;
+                    ne++;
+                    if (ne <= 6) {
+                        v2l("[v2] ENameSeq#%d @%#llx: %#x %#x %#x %#x %#x %#x %#x %#x",
+                            ne, scan_lo + o, a0, v2r32(buf+o+4), v2r32(buf+o+8), v2r32(buf+o+12),
+                            v2r32(buf+o+16), v2r32(buf+o+20), v2r32(buf+o+24), v2r32(buf+o+28));
+                        v2l("[v2]   -> pool≈%#llx", scan_lo + o - 0x491cc);
+                    }
+                    o += 60;
+                    if (ne >= 6) break;
+                }
+                if (!ne) v2l("[v2] 没找到 EName 递增序列");
+                (void)maxruns;
+            }
 
             // ---- 4. 全量扫 70407 个：类直方图 + 多字段回指校验找 UWorld 候选
             v2l("[v2] 全量扫 %u 个对象…", bestNum);
