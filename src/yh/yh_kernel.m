@@ -2408,21 +2408,19 @@ int yh_esp_frame(float *out, int maxBoxes)
             if (!cg_read(arr + (uint64_t)i * stride, &raw, 8)) break;
             uint64_t cc[3] = { raw, 0, 0 };
             if (yh_is_heap(raw)) { cg_read(raw + 0x48, &cc[1], 8); cg_read(raw + 0x328, &cc[2], 8); }
-            uint64_t p = 0;
+            // v30: 不再只靠 fc==58 过滤——每个候选取坐标，位置合理（贴近相机）即算角色
             for (int k = 0; k < 3; k++) {
-                if (cc[k] < 0x10000000ULL || (cc[k] & 3)) continue;
-                float fc = 0;
-                if (!cg_read(cc[k] + 0x3FC, &fc, 4)) continue;
-                if (fabsf(fc - 58.0f) <= 0.5f) { p = cc[k]; break; }
-            }
-            if (!p || p == self) continue;
-            int dup = 0;
-            for (int d = 0; d < nseen; d++) if (seen[d] == p) dup = 1;
-            if (dup) continue;
-            if (nseen < 32) seen[nseen++] = p;
-
-            float pos[3] = {0};
-            if (!cg_read(p + 0xa8, pos, 12)) continue;
+                uint64_t p = cc[k];
+                if (p < 0x10000000ULL || (p & 3) || p == self) continue;
+                int dup = 0;
+                for (int d = 0; d < nseen; d++) if (seen[d] == p) dup = 1;
+                if (dup) continue;
+                float pos[3] = {0};
+                if (!cg_read(p + 0xa8, pos, 12)) continue;
+                if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2])) continue;
+                if (fabsf(pos[0] - cpos[0]) > 80000.f || fabsf(pos[1] - cpos[1]) > 80000.f || fabsf(pos[2] - cpos[2]) > 20000.f) continue;
+                if (fabsf(pos[0]) < 1.f && fabsf(pos[1]) < 1.f && fabsf(pos[2]) < 1.f) continue;
+                if (nseen < 32) seen[nseen++] = p;
             float d[3] = { pos[0] - cpos[0], pos[1] - cpos[1], pos[2] - cpos[2] };
             float df = d[0]*fwd[0] + d[1]*fwd[1] + d[2]*fwd[2];
             if (df < 10.f) continue;
