@@ -4,6 +4,7 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <stdarg.h>
@@ -2154,6 +2155,9 @@ int yh_auto_scan(void)
     return 0;
 }
 
+static uint64_t g_esp_p1 = 0;
+static uint64_t g_esp_w = 0;
+
 #pragma mark - 干净版 ESP 探测（v3 日志）
 
 static void v3l(const char *fmt, ...) {
@@ -2210,6 +2214,7 @@ int yh_esp_probe(void)
     uint64_t lv = 0, arr = 0; uint32_t cnt = 0;
     cg_read(w + 0x30, &lv, 8);
     if (lv) { cg_read(lv + 0x98, &arr, 8); cg_read(lv + 0xa0, &cnt, 4); }
+    g_esp_p1 = p1; g_esp_w = w;
     v3l("[v3] W=%#llx lv=%#llx actors=%#llx cnt=%u", w, lv, arr, cnt);
 
     // 2) 相机
@@ -2280,6 +2285,126 @@ int yh_esp_probe(void)
     v3l("[v3] 角色命中=%d", hits);
     free(buf);
     return 0;
+}
+
+static uint64_t esp_locate_p1(void)
+{
+    uint64_t base = cg_unity_base();
+    if (!base) return 0;
+    yh_seg segs[32];
+    int ns = yh_parse_macho(base, segs, 32);
+    if (ns <= 0) return 0;
+    uint64_t dlo = 0, dhi = 0;
+    for (int i = 0; i < ns; i++) {
+        if (!strcmp(segs[i].name, "__DATA")) {
+            dlo = base + (segs[i].vmaddr - 0x100000000ULL);
+            dhi = dlo + segs[i].vmsize;
+        }
+    }
+    if (!dlo) return 0;
+    g_img_lo = base; g_img_hi = dlo; g_data_lo = dlo; g_data_hi = dhi;
+    uint64_t scan_lo = dlo + 0x11bf000ULL, span = dhi - scan_lo;
+    uint8_t *buf = malloc((size_t)span);
+    if (!buf) return 0;
+    for (uint64_t a = 0; a < span; a += 0x4000) {
+        uint64_t n = span - a < 0x4000 ? span - a : 0x4000;
+        if (!cg_read(scan_lo + a, buf + a, n)) { }
+    }
+    uint64_t p1 = 0;
+    for (uint64_t o = 0; o + 8 <= span && !p1; o += 8) {
+        uint64_t v = v2r64(buf + o);
+        if (v < 0x100000000ULL || v >= 0x800000000ULL || (v & 7)) continue;
+        uint64_t q1 = 0, q2 = 0, lv0 = 0, ow = 0;
+        if (!cg_read(v + 0x70, &q1, 8) || !yh_is_heap(q1)) continue;
+        if (!cg_read(q1 + 0x70, &q2, 8) || !yh_is_heap(q2)) continue;
+        if (!cg_read(q2 + 0x30, &lv0, 8) || !yh_is_heap(lv0)) continue;
+        if (!cg_read(lv0 + 0xB8, &ow, 8) || ow != q2) continue;
+        p1 = v; g_esp_w = q2;
+    }
+    free(buf);
+    return p1;
+}
+
+int yh_esp_start(void)
+{
+    g_esp_p1 = esp_locate_p1();
+    return g_esp_p1 ? 0 : -1;
+}
+
+int yh_esp_frame(float *out, int maxBoxes)
+{
+    if (!g_esp_p1 || !out || maxBoxes <= 0) return -1;
+    uint64_t p1 = g_esp_p1, p2 = 0, w = 0, lv = 0, arr = 0, pc = 0, cam = 0, self = 0;
+    uint32_t cnt = 0;
+    if (!cg_read(p1 + 0x70, &p2, 8) || !yh_is_heap(p2)) return -1;
+    if (!cg_read(p2 + 0x70, &w, 8) || !yh_is_heap(w)) return -1;
+    if (!cg_read(w + 0x30, &lv, 8) || !yh_is_heap(lv)) return -1;
+    if (!cg_read(lv + 0x98, &arr, 8) || !yh_is_heap(arr)) return -1;
+    if (!cg_read(lv + 0xa0, &cnt, 4) || cnt == 0 || cnt > 2000) return -1;
+    if (!cg_read(p1 + 0x30, &pc, 8) || !yh_is_heap(pc)) return -1;
+    cg_read(pc + 0x2F8, &self, 8);
+    if (!cg_read(pc + 0x360, &cam, 8) || !yh_is_heap(cam)) return -1;
+    float cpos[3] = {0}, crot[3] = {0}, cfov = 0;
+    if (!cg_read(cam + 0x1BE0, cpos, 12)) return -1;
+    if (!cg_read(cam + 0x1BF8, crot, 12)) return -1;
+    if (!cg_read(cam + 0x1C04, &cfov, 4)) return -1;
+    if (!(cfov > 1.f && cfov < 179.f)) return -1;
+
+    float SW = (float)UIScreen.mainScreen.bounds.size.width;
+    float SH = (float)UIScreen.mainScreen.bounds.size.height;
+    if (SW < 10.f || SH < 10.f) return -1;
+
+    float pitch = crot[0] * 3.14159265f / 180.f, yaw = crot[1] * 3.14159265f / 180.f;
+    float cY = cosf(yaw), sY = sinf(yaw), cP = cosf(pitch), sP = sinf(pitch);
+    float fwd[3] = { cP * cY, cP * sY, sP };
+    float rgt[3] = { -sY, cY, 0 };
+    float upv[3] = { -sP * cY, -sP * sY, cP };
+    float tf = (SW * 0.5f) / tanf(cfov * 3.14159265f / 360.f);
+
+    int nb = 0;
+    uint64_t seen[24]; int nseen = 0;
+    for (int i = 0; i < (int)cnt && nb < maxBoxes; i++) {
+        uint64_t raw = 0;
+        if (!cg_read(arr + (uint64_t)i * 8, &raw, 8)) break;
+        uint64_t cc[3] = { raw, 0, 0 };
+        if (yh_is_heap(raw)) { cg_read(raw + 0x48, &cc[1], 8); cg_read(raw + 0x328, &cc[2], 8); }
+        uint64_t p = 0;
+        for (int k = 0; k < 3; k++) {
+            if (cc[k] < 0x10000000ULL || (cc[k] & 3)) continue;
+            float fc = 0;
+            if (!cg_read(cc[k] + 0x3FC, &fc, 4)) continue;
+            if (fabsf(fc - 58.0f) <= 0.5f) { p = cc[k]; break; }
+        }
+        if (!p || p == self) continue;
+        int dup = 0;
+        for (int j = 0; j < nseen; j++) if (seen[j] == p) dup = 1;
+        if (dup) continue;
+        if (nseen < 24) seen[nseen++] = p;
+
+        float pos[3] = {0};
+        if (!cg_read(p + 0xa8, pos, 12)) continue;
+        float d[3] = { pos[0] - cpos[0], pos[1] - cpos[1], pos[2] - cpos[2] };
+        float df = d[0]*fwd[0] + d[1]*fwd[1] + d[2]*fwd[2];
+        if (df < 10.f) continue;
+        float dr = d[0]*rgt[0] + d[1]*rgt[1] + d[2]*rgt[2];
+        float du = d[0]*upv[0] + d[1]*upv[1] + d[2]*upv[2];
+        float bx = SW * 0.5f + dr / df * tf;
+        float by = SH * 0.5f - du / df * tf;
+        float hd[3] = { d[0], d[1], d[2] + 180.f };
+        float hdf = hd[0]*fwd[0] + hd[1]*fwd[1] + hd[2]*fwd[2];
+        if (hdf < 10.f) continue;
+        float hdu = hd[0]*upv[0] + hd[1]*upv[1] + hd[2]*upv[2];
+        float hy = SH * 0.5f - hdu / hdf * tf;
+        float h = by - hy;
+        if (h < 4.f) h = 4.f;
+        float bw = h * 0.5f;
+        if (bw < 4.f) bw = 4.f;
+        float x0 = bx - bw * 0.5f;
+        if (x0 > SW + 60.f || x0 + bw < -60.f) continue;
+        out[nb*4+0] = x0; out[nb*4+1] = hy; out[nb*4+2] = bw; out[nb*4+3] = h;
+        nb++;
+    }
+    return nb;
 }
 
 #pragma mark - ds_* 包装

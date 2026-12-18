@@ -1,11 +1,31 @@
 #import "ViewController.h"
 #import "LogTextView.h"
 #import "yh_kernel.h"
+#import <AVFoundation/AVFoundation.h>
 
 void h5_attach_and_show(void);
 int  h5_list_apps(void);
 int  h5_select_pid(int pid);
 NSArray *h5_apps(void);
+
+static float g_espBoxes[32 * 4];
+static int   g_espBoxN = 0;
+
+@interface ESPView : UIView
+@end
+@implementation ESPView
+- (void)drawRect:(CGRect)rect {
+    if (g_espBoxN <= 0) return;
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    if (!c) return;
+    CGContextSetRGBStrokeColor(c, 0.0, 1.0, 0.2, 1.0);
+    CGContextSetLineWidth(c, 1.5);
+    for (int i = 0; i < g_espBoxN; i++) {
+        CGRect r = CGRectMake(g_espBoxes[i*4], g_espBoxes[i*4+1], g_espBoxes[i*4+2], g_espBoxes[i*4+3]);
+        CGContextStrokeRect(c, r);
+    }
+}
+@end
 
 @interface ViewController () <UIPickerViewDataSource, UIPickerViewDelegate>
 @property (nonatomic, strong) LogTextView *log;
@@ -16,6 +36,14 @@ NSArray *h5_apps(void);
 @property (nonatomic, strong) NSArray *apps;
 @property (nonatomic, assign) NSInteger picked;
 @property (nonatomic, assign) BOOL running;
+@property (nonatomic, strong) UIButton *espBtn;
+@property (nonatomic, strong) UIWindow *espWin;
+@property (nonatomic, strong) ESPView *espView;
+@property (nonatomic, strong) CADisplayLink *espLink;
+@property (nonatomic, strong) AVAudioPlayer *silent;
+@property (nonatomic, strong) NSTimer *bgTimer;
+@property (nonatomic, assign) UIBackgroundTaskIdentifier bgTask;
+@property (nonatomic, assign) BOOL espOn;
 @end
 
 @implementation ViewController
@@ -63,6 +91,16 @@ static void out_line(const char *s) {
     [self.okBtn addTarget:self action:@selector(onConfirm) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.okBtn];
 
+    self.espBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.espBtn setTitle:@"启动透视" forState:UIControlStateNormal];
+    [self.espBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.espBtn.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    self.espBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.42 blue:0.78 alpha:1.0];
+    self.espBtn.layer.cornerRadius = 8;
+    [self.espBtn addTarget:self action:@selector(espTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.espBtn];
+    self.bgTask = UIBackgroundTaskInvalid;
+
     // 滚轮选择面板（默认藏屏幕下方）
     self.pickerPanel = [[UIView alloc] init];
     self.pickerPanel.backgroundColor = [UIColor colorWithRed:0.95 green:0.95 blue:0.95 alpha:1];
@@ -97,7 +135,8 @@ static void out_line(const char *s) {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
     CGFloat margin = 12;
     CGFloat bottom = 70;
-    self.log.frame = CGRectMake(margin, 58, w - margin * 2, h - 58 - bottom - 4);
+    self.espBtn.frame = CGRectMake(margin, h - bottom - 44, w - margin * 2, 36);
+    self.log.frame = CGRectMake(margin, 58, w - margin * 2, h - bottom - 44 - 58 - 4);
 
     CGFloat y = h - bottom;
     self.okBtn.frame = CGRectMake(w - margin - 62, y + 6, 62, 36);
@@ -169,6 +208,101 @@ static void out_line(const char *s) {
     } else {
         snprintf(b, sizeof(b), "选进程失败：%s (pid=%d)", [d[@"name"] UTF8String], pid);
         out_line(b);
+    }
+}
+
+#pragma mark - 透视
+
+- (void)espTapped {
+    if (!self.espOn) {
+        int rc = yh_esp_start();
+        if (rc != 0) { out_line("透视启动失败：先选进程再确认"); return; }
+        [self espShowWindow:YES];
+        if (!self.espLink) {
+            self.espLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(espTick)];
+            [self.espLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+        [self keepAlive:YES];
+        self.espOn = YES;
+        [self.espBtn setTitle:@"停止透视" forState:UIControlStateNormal];
+        out_line("透视已启动");
+    } else {
+        self.espOn = NO;
+        [self.espLink invalidate]; self.espLink = nil;
+        g_espBoxN = 0; [self.espView setNeedsDisplay];
+        [self espShowWindow:NO];
+        [self keepAlive:NO];
+        [self.espBtn setTitle:@"启动透视" forState:UIControlStateNormal];
+        out_line("透视已停止");
+    }
+}
+
+- (void)espTick {
+    int n = yh_esp_frame(g_espBoxes, 32);
+    g_espBoxN = n > 0 ? n : 0;
+    [self.espView setNeedsDisplay];
+}
+
+- (void)espShowWindow:(BOOL)show {
+    if (show) {
+        if (self.espWin) { self.espWin.hidden = NO; return; }
+        UIWindow *w = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        w.windowLevel = UIWindowLevelAlert + 10.0;
+        w.backgroundColor = [UIColor clearColor];
+        w.userInteractionEnabled = NO;
+        UIViewController *vc = [[UIViewController alloc] init];
+        vc.view.backgroundColor = [UIColor clearColor];
+        vc.view.userInteractionEnabled = NO;
+        self.espView = [[ESPView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        self.espView.backgroundColor = [UIColor clearColor];
+        self.espView.userInteractionEnabled = NO;
+        self.espView.opaque = NO;
+        [vc.view addSubview:self.espView];
+        w.rootViewController = vc;
+        w.hidden = NO;
+        self.espWin = w;
+    } else if (self.espWin) {
+        self.espWin.hidden = YES;
+    }
+}
+
+- (void)renewBg {
+    if (self.bgTask != UIBackgroundTaskInvalid) {
+        [UIApplication.sharedApplication endBackgroundTask:self.bgTask];
+        self.bgTask = UIBackgroundTaskInvalid;
+    }
+    __weak typeof(self) ws = self;
+    self.bgTask = [UIApplication.sharedApplication beginBackgroundTaskWithExpirationHandler:^{
+        __strong typeof(ws) ss = ws; if (!ss) return;
+        [UIApplication.sharedApplication endBackgroundTask:ss.bgTask];
+        ss.bgTask = UIBackgroundTaskInvalid;
+    }];
+}
+
+- (void)keepAlive:(BOOL)on {
+    if (on) {
+        AVAudioSession *s = [AVAudioSession sharedInstance];
+        [s setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [s setActive:YES error:nil];
+        NSMutableData *d = [NSMutableData dataWithLength:44100 * 2 * 2];
+        self.silent = [[AVAudioPlayer alloc] initWithData:d error:nil];
+        self.silent.numberOfLoops = -1;
+        [self.silent play];
+        if (!self.bgTimer) {
+            __weak typeof(self) ws = self;
+            self.bgTimer = [NSTimer scheduledTimerWithTimeInterval:20.0 repeats:YES block:^(NSTimer *t) {
+                __strong typeof(ws) ss = ws; if (!ss) return;
+                [ss renewBg];
+            }];
+        }
+        [self renewBg];
+    } else {
+        [self.silent stop]; self.silent = nil;
+        [self.bgTimer invalidate]; self.bgTimer = nil;
+        if (self.bgTask != UIBackgroundTaskInvalid) {
+            [UIApplication.sharedApplication endBackgroundTask:self.bgTask];
+            self.bgTask = UIBackgroundTaskInvalid;
+        }
     }
 }
 

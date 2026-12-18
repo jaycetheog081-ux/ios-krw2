@@ -49,5 +49,6 @@ targets:
         UIRequiredDeviceCapabilities: [arm64]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIFileSharingEnabled: true
+        UIBackgroundModes: [audio]
         LSSupportsOpeningDocumentsInPlace: true
         MinimumOSVersion: "15.0"
