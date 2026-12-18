@@ -222,16 +222,16 @@ static void out_line(const char *s) {
             self.espLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(espTick)];
             [self.espLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
+        self.espLink.paused = NO;
         [self keepAlive:YES];
         self.espOn = YES;
         [self.espBtn setTitle:@"停止透视" forState:UIControlStateNormal];
         out_line("透视已启动");
     } else {
         self.espOn = NO;
-        [self.espLink invalidate]; self.espLink = nil;
+        self.espLink.paused = YES;      // 不销毁，只暂停（避免停止时崩）
         g_espBoxN = 0; [self.espView setNeedsDisplay];
         [self espShowWindow:NO];
-        [self keepAlive:NO];
         [self.espBtn setTitle:@"启动透视" forState:UIControlStateNormal];
         out_line("透视已停止");
     }

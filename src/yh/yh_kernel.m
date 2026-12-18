@@ -2173,6 +2173,7 @@ static void v3l(const char *fmt, ...) {
 
 int yh_esp_probe(void)
 {
+    g_RC_verbose = false;
     uint64_t base = cg_unity_base();
     if (!base) { v3l("[v3] base=0"); return -1; }
     yh_seg segs[32];
@@ -2360,12 +2361,10 @@ int yh_esp_frame(float *out, int maxBoxes)
 {
     g_RC_verbose = false;
     if (!g_esp_p1 || !out || maxBoxes <= 0) return -1;
-    uint64_t p1 = g_esp_p1, p2 = 0, w = 0, lv = 0, arr = 0, pc = 0, cam = 0, self = 0;
-    uint32_t cnt = 0;
+    uint64_t p1 = g_esp_p1, p2 = 0, w = 0, lv = 0, pc = 0, cam = 0, self = 0;
     if (!cg_read(p1 + 0x70, &p2, 8) || !yh_is_heap(p2)) return -1;
     if (!cg_read(p2 + 0x70, &w, 8) || !yh_is_heap(w)) return -1;
     if (!cg_read(w + 0x30, &lv, 8) || !yh_is_heap(lv)) return -1;
-    if (!esp_pick_arr(w, lv, &arr, &cnt, 0)) return -1;
     if (!cg_read(p1 + 0x30, &pc, 8) || !yh_is_heap(pc)) return -1;
     cg_read(pc + 0x2F8, &self, 8);
     if (!cg_read(pc + 0x360, &cam, 8) || !yh_is_heap(cam)) return -1;
@@ -2386,48 +2385,65 @@ int yh_esp_frame(float *out, int maxBoxes)
     float upv[3] = { -sP * cY, -sP * sY, cP };
     float tf = (SW * 0.5f) / tanf(cfov * 3.14159265f / 360.f);
 
-    int nb = 0;
-    uint64_t seen[24]; int nseen = 0;
-    for (int i = 0; i < (int)cnt && nb < maxBoxes; i++) {
-        uint64_t raw = 0;
-        if (!cg_read(arr + (uint64_t)i * 8, &raw, 8)) break;
-        uint64_t cc[3] = { raw, 0, 0 };
-        if (yh_is_heap(raw)) { cg_read(raw + 0x48, &cc[1], 8); cg_read(raw + 0x328, &cc[2], 8); }
-        uint64_t p = 0;
-        for (int k = 0; k < 3; k++) {
-            if (cc[k] < 0x10000000ULL || (cc[k] & 3)) continue;
-            float fc = 0;
-            if (!cg_read(cc[k] + 0x3FC, &fc, 4)) continue;
-            if (fabsf(fc - 58.0f) <= 0.5f) { p = cc[k]; break; }
-        }
-        if (!p || p == self) continue;
-        int dup = 0;
-        for (int j = 0; j < nseen; j++) if (seen[j] == p) dup = 1;
-        if (dup) continue;
-        if (nseen < 24) seen[nseen++] = p;
+    uint64_t lv38 = 0, gsA = 0;
+    cg_read(w + 0x38, &lv38, 8);
+    cg_read(w + 0x1C0, &gsA, 8);
+    struct { uint64_t node; uint32_t oa, oc, stride; } srcs[5] = {
+        { lv,   0x98,  0xa0,  8 },
+        { lv,   0xa8,  0xb0,  8 },
+        { lv38, 0x98,  0xa0,  8 },
+        { lv38, 0x568, 0x570, 0x10 },
+        { gsA,  0x2E0, 0x2E8, 8 },
+    };
+    uint64_t seen[32]; int nseen = 0; int nb = 0;
+    for (int si = 0; si < 5 && nb < maxBoxes; si++) {
+        if (!srcs[si].node) continue;
+        uint64_t arr = 0; uint32_t cnt = 0;
+        if (!cg_read(srcs[si].node + srcs[si].oa, &arr, 8)) continue;
+        if (!cg_read(srcs[si].node + srcs[si].oc, &cnt, 4)) continue;
+        if (arr < 0x10000ULL || arr >= 0x800000000ULL || cnt == 0 || cnt > 5000) continue;
+        uint32_t stride = srcs[si].stride;
+        for (int i = 0; i < (int)cnt && nb < maxBoxes; i++) {
+            uint64_t raw = 0;
+            if (!cg_read(arr + (uint64_t)i * stride, &raw, 8)) break;
+            uint64_t cc[3] = { raw, 0, 0 };
+            if (yh_is_heap(raw)) { cg_read(raw + 0x48, &cc[1], 8); cg_read(raw + 0x328, &cc[2], 8); }
+            uint64_t p = 0;
+            for (int k = 0; k < 3; k++) {
+                if (cc[k] < 0x10000000ULL || (cc[k] & 3)) continue;
+                float fc = 0;
+                if (!cg_read(cc[k] + 0x3FC, &fc, 4)) continue;
+                if (fabsf(fc - 58.0f) <= 0.5f) { p = cc[k]; break; }
+            }
+            if (!p || p == self) continue;
+            int dup = 0;
+            for (int d = 0; d < nseen; d++) if (seen[d] == p) dup = 1;
+            if (dup) continue;
+            if (nseen < 32) seen[nseen++] = p;
 
-        float pos[3] = {0};
-        if (!cg_read(p + 0xa8, pos, 12)) continue;
-        float d[3] = { pos[0] - cpos[0], pos[1] - cpos[1], pos[2] - cpos[2] };
-        float df = d[0]*fwd[0] + d[1]*fwd[1] + d[2]*fwd[2];
-        if (df < 10.f) continue;
-        float dr = d[0]*rgt[0] + d[1]*rgt[1] + d[2]*rgt[2];
-        float du = d[0]*upv[0] + d[1]*upv[1] + d[2]*upv[2];
-        float bx = SW * 0.5f + dr / df * tf;
-        float by = SH * 0.5f - du / df * tf;
-        float hd[3] = { d[0], d[1], d[2] + 180.f };
-        float hdf = hd[0]*fwd[0] + hd[1]*fwd[1] + hd[2]*fwd[2];
-        if (hdf < 10.f) continue;
-        float hdu = hd[0]*upv[0] + hd[1]*upv[1] + hd[2]*upv[2];
-        float hy = SH * 0.5f - hdu / hdf * tf;
-        float h = by - hy;
-        if (h < 4.f) h = 4.f;
-        float bw = h * 0.5f;
-        if (bw < 4.f) bw = 4.f;
-        float x0 = bx - bw * 0.5f;
-        if (x0 > SW + 60.f || x0 + bw < -60.f) continue;
-        out[nb*4+0] = x0; out[nb*4+1] = hy; out[nb*4+2] = bw; out[nb*4+3] = h;
-        nb++;
+            float pos[3] = {0};
+            if (!cg_read(p + 0xa8, pos, 12)) continue;
+            float d[3] = { pos[0] - cpos[0], pos[1] - cpos[1], pos[2] - cpos[2] };
+            float df = d[0]*fwd[0] + d[1]*fwd[1] + d[2]*fwd[2];
+            if (df < 10.f) continue;
+            float dr = d[0]*rgt[0] + d[1]*rgt[1] + d[2]*rgt[2];
+            float du = d[0]*upv[0] + d[1]*upv[1] + d[2]*upv[2];
+            float bx = SW * 0.5f + dr / df * tf;
+            float by = SH * 0.5f - du / df * tf;
+            float hd[3] = { d[0], d[1], d[2] + 180.f };
+            float hdf = hd[0]*fwd[0] + hd[1]*fwd[1] + hd[2]*fwd[2];
+            if (hdf < 10.f) continue;
+            float hdu = hd[0]*upv[0] + hd[1]*upv[1] + hd[2]*upv[2];
+            float hy = SH * 0.5f - hdu / hdf * tf;
+            float h = by - hy;
+            if (h < 4.f) h = 4.f;
+            float bw = h * 0.5f;
+            if (bw < 4.f) bw = 4.f;
+            float x0 = bx - bw * 0.5f;
+            if (x0 > SW + 60.f || x0 + bw < -60.f) continue;
+            out[nb*4+0] = x0; out[nb*4+1] = hy; out[nb*4+2] = bw; out[nb*4+3] = h;
+            nb++;
+        }
     }
     return nb;
 }
