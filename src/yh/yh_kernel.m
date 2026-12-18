@@ -1569,6 +1569,7 @@ int yh_auto_scan(void)
             v2l("[v2] 全量扫 %u 个对象…", bestNum);
             enum { VC = 8192 };
             static uint64_t vcA[VC]; static uint32_t vcN[VC]; static uint64_t vcS[VC];
+            static uint64_t vcO[VC][16];
             int vn = 0, vfound = 0, vreads = 0, vbad = 0, lvreads = 0;
             uint8_t *ib = malloc(256 * (uint64_t)bestS);
             if (ib) {
@@ -1591,7 +1592,7 @@ int yh_auto_scan(void)
                             if (cls) {
                                 int k; for (k = 0; k < vn; k++) if (vcA[k] == cls) break;
                                 if (k == vn && vn < VC) { vcA[vn] = cls; vcN[vn] = 0; vcS[vn] = o; vn++; }
-                                if (k < VC) vcN[k]++;
+                                if (k < VC) { if (vcN[k] < 16) vcO[k][vcN[k]] = o; vcN[k]++; }
                             }
                             static const int woffs[] = {0x28, 0x30, 0x38, 0x40, 0x48};
                             for (int s = 0; s < 5 && vfound < 8 && lvreads < 60000; s++) {
@@ -1618,6 +1619,43 @@ int yh_auto_scan(void)
             }
             v2l("[v2] 全量扫完 reads=%d 坏=%d 类=%d World候选=%d lvreads=%d",
                 vreads, vbad, vn, vfound, lvreads);
+            // ---- 5. 对实例数 <=16 的小类，逐对象试 0x20~0x80 字段回指，找 UWorld
+            {
+                static const int offs2[] = {0x20,0x28,0x30,0x38,0x40,0x48,0x50,0x58,0x60,0x68,0x70,0x78,0x80};
+                int nh[13] = {0};
+                int printed = 0, tested = 0;
+                for (int k = 0; k < vn; k++) {
+                    if (vcN[k] < 1 || vcN[k] > 16) continue;
+                    int lim = vcN[k] < 16 ? vcN[k] : 16;
+                    for (int m = 0; m < lim; m++) {
+                        uint64_t o = vcO[k][m];
+                        if (!o) continue;
+                        uint8_t ob[0x90];
+                        tested++;
+                        if (!cg_read(o, ob, sizeof(ob))) continue;
+                        for (int s = 0; s < 13; s++) {
+                            uint64_t v = v2r64(ob + offs2[s]);
+                            uint64_t ln = 0;
+                            if (!yh_heap_norm(v, &ln)) continue;
+                            uint8_t lb[0x100];
+                            if (!cg_read(ln, lb, sizeof(lb))) continue;
+                            if (!yh_in_text_pac(v2r64(lb))) continue;
+                            int back = 0;
+                            for (int q = 0; q + 8 <= 0x100; q += 8) if (v2r64(lb + q) == o) { back = 1; break; }
+                            if (back) {
+                                nh[s]++;
+                                if (printed < 24) {
+                                    printed++;
+                                    v2l("[v2] 回指 cls=%#llx n=%u obj=%#llx off=%#x ptr=%#llx",
+                                        vcA[k], vcN[k], o, offs2[s], ln);
+                                }
+                            }
+                        }
+                    }
+                }
+                v2l("[v2] 小类回指测试完 tested=%d 已打印=%d", tested, printed);
+                for (int s = 0; s < 13; s++) if (nh[s]) v2l("[v2] 回指统计 off=%#x 次数=%d", offs2[s], nh[s]);
+            }
             {
                 int c1 = 0, c14 = 0, c58 = 0;
                 for (int k = 0; k < vn; k++) { if (vcN[k] == 1) c1++; else if (vcN[k] <= 4) c14++; else if (vcN[k] <= 8) c58++; }
