@@ -1432,6 +1432,22 @@ static void v2l(const char *fmt, ...) {
 static uint32_t v2r32(const void *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t v2r64(const void *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
+static void v20_tarr(const char *tag, uint64_t obj)
+{
+    if (!yh_is_heap(obj)) return;
+    for (int q = 0; q + 16 <= 0x600; q += 8) {
+        uint64_t p = 0; uint32_t cnt = 0, cap = 0;
+        if (!cg_read(obj + q, &p, 8)) break;
+        cg_read(obj + q + 8, &cnt, 4); cg_read(obj + q + 12, &cap, 4);
+        if (!yh_is_heap(p) || cnt == 0 || cnt > 5000 || cap < cnt) continue;
+        if (cap > cnt * 4 + 64) continue;
+        uint64_t e[4] = {0};
+        if (!cg_read(p, e, sizeof(e))) continue;
+        v2l("[v20] %s+%#x arr=%#llx cnt=%u cap=%u e0=%#llx e1=%#llx e2=%#llx e3=%#llx",
+            tag, q, p, cnt, cap, e[0], e[1], e[2], e[3]);
+    }
+}
+
 int yh_auto_scan(void)
 {
     uint64_t base = cg_unity_base();
@@ -1992,7 +2008,10 @@ int yh_auto_scan(void)
             if (!cg_read(v + 0x70, &q1, 8) || !yh_is_heap(q1)) continue;
             if (!cg_read(q1 + 0x70, &q2, 8) || !yh_is_heap(q2)) continue;
             if (!cg_read(q2 + 0x30, &q3, 8) || !yh_is_heap(q3)) continue;
-            slot = scan_lo + o; p1 = v; p2 = q1; w = q2;
+            uint64_t ow = 0;
+            if (!cg_read(q3 + 0xB8, &ow, 8) || ow != q2) continue;   // ULevel::OwningWorld == UWorld
+            if (!w) { slot = scan_lo + o; p1 = v; p2 = q1; w = q2; }
+            v2l("[v20] 链候选 slot=%#llx p1=%#llx p2=%#llx w=%#llx lv=%#llx", scan_lo + o, v, q1, q2, q3);
         }
         v2l("[v19] 世界链 slot=%#llx p1=%#llx p2=%#llx w=%#llx", slot, p1, p2, w);
         if (w) {
@@ -2014,6 +2033,7 @@ int yh_auto_scan(void)
                 if (nd) { cg_read(nd + oArr[k], &arr6[k], 8); cg_read(nd + oCnt[k], &cnt6[k], 4); }
                 v2l("[v19] %s nd=%#llx arr=%#llx cnt=%u", nm[k], nd, arr6[k], cnt6[k]);
             }
+            v20_tarr("lv30", lv30); v20_tarr("lv38", lv38); v20_tarr("gsA", gsA); v20_tarr("gsB", gsB);
             const int pr6[6] = {4, 2, 0, 5, 3, 1};
             int bestI = -1;
             for (int oi = 0; oi < 6; oi++) {
