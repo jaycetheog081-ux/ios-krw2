@@ -1,11 +1,12 @@
 //
 //  decmpfs_kread.h
-//  ios-krw2 — active attempt at the Compression (CVE-2026-132470 / 112411)
-//  uninitialised-memory disclosure via AppleFSCompressionTypeZlib.
+//  ios-krw2 — trigger for CVE-2026-132470 / CVE-2026-112411 (Compression,
+//  AppleFSCompressionTypeZlib LZFSE decoder false DST_FULL -> uninitialised
+//  kernel memory disclosure on iOS 27.0 – 27.2.1, fixed in 27.3).
 //
-//  Creates inline-decmpfs files (type 3: xattr-held zlib) whose header claims
-//  a larger uncompressed size than the supplied zlib stream produces, reads
-//  them back and scans the returned pages for kernel pointer residue.
+//  Creates inline decmpfs type-11 (LZFSE) files with a malformed `bvxn`
+//  block, sets UF_COMPRESSED, reads them back and scans the returned buffer
+//  for uninitialised data / kernel-pointer-like qwords.
 //
 
 #ifndef DECMPFS_KREAD_H
@@ -15,8 +16,8 @@
 extern "C" {
 #endif
 
-/// Runs the decmpfs leak probe. Returns the number of kernel-pointer-looking
-/// qwords found in the returned buffers (0 = nothing observed).
+/// Runs the decmpfs LZFSE leak probe. Returns a positive count when
+/// uninitialised/leak-like bytes were observed, 0 when nothing was seen.
 int decmpfs_kread_probe(void);
 
 #ifdef __cplusplus

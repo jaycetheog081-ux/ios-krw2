@@ -98,3 +98,55 @@ payload, reads them back through the kernel decmpfs path and scans the
 returned buffer for kernel-pointer-shaped qwords. Called from the Bug Finder
 button after `bf_run_hunt()`. Logs xattr errno if the sandbox/FS refuses it.
 Not verified on device — this is the first trigger attempt for the bug.
+
+## Update: root cause recovered for CVE-2026-132470 / 112411 (Compression)
+
+The 27.2.1 -> 27.3 change in `AppleFSCompressionTypeZlib` text+0x5404 is the
+**LZFSE container decoder** (`lzfse_decode`), not the zlib path. It handles
+decmpfs types 11 (LZFSE inline xattr) and 12 (LZFSE resource fork), which map
+through the kext table to internal algorithm `0x4ff` -> dispatcher mode
+`0x801` -> `text+0x3cd4` -> `text+0x5404`.
+
+Decmpfs type 11 payload is a raw LZFSE stream in the `com.apple.decmpfs` xattr
+after the 16-byte disk header (`magic=0x636d7066`, `type=11`,
+`uncompressed_size`). The kext's decmpfs fetch callback is `text+0x78cc`.
+
+Bug in 27.0 – 27.2.1 (`text+0x5404`, `bvxn`/LZVN block branch):
+
+- After `lzvn_decode()` returns, old code checks
+  `src_used <= n_payload_bytes` and `dst_used <= n_raw_bytes`, updates state,
+  and if `n_payload_bytes != 0` while `n_raw_bytes != 0` and
+  `end_of_stream == 0` it returns `DST_FULL` (-2) **without checking that the
+  destination pointer actually reached `dst_end`**.
+- `lzvn_decode()` returns early with destination not full on a truncated
+  payload or an invalid/undefined opcode (`udef`/`invalid_match_distance`).
+- The wrapper at `text+0x3cd4` treats `-2` as "destination full" and returns
+  the full destination capacity (`x1`) instead of the bytes actually written.
+  `decmpfs_read_compressed()` only zeroes bytes **after** `bytes_read`, so the
+  uninitialised tail of the destination page/UPL (or work buffer) is copied to
+  the reading process.
+
+27.3 adds the missing check at `text+0x68f8`: it authenticates
+`src`/`src_end`/`dst`/`dst_end`, returns `DST_FULL` only when
+`dst == dst_end`, returns an error when no progress was made, and otherwise
+reports the real bytes written.
+
+### Trigger (implemented in `src/compression/decmpfs_kread.m`)
+
+1. Create a temp file.
+2. `setxattr("com.apple.decmpfs")` with 16-byte header `{0x636d7066, type=11,
+   uncompressed_size=0x1000}` followed by a 13-byte LZFSE stream:
+   - `bvxn` magic (`62 76 78 6e`)
+   - `n_raw_bytes = 0x1000`
+   - `n_payload_bytes = 1`
+   - payload byte `0x06` (EOS token; needs 8 bytes, so `lzvn_decode` returns
+     immediately with 0 progress and `dst != dst_end`).
+3. `chflags(path, UF_COMPRESSED)` (required for `decmpfs_file_is_compressed`).
+4. `read()` the file; on vulnerable builds the decoder returns `DST_FULL`,
+   fetch reports `0x1000` bytes read, and the kernel returns uninitialised
+   page/work-buffer bytes to userspace.
+
+A valid type-11 `bvx-` control file is also tested first to confirm the
+decmpfs/chflags path is actually being exercised. The open-source LZFSE
+decoder reproduces the same false `DST_FULL` result for the crafted stream
+(returns `dst_size` while writing 0 bytes).
