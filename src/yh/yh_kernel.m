@@ -2443,6 +2443,7 @@ int yh_esp_frame(float *out, int maxBoxes)
             nb++;
         }
     }
+    }
     return nb;
 }
 
