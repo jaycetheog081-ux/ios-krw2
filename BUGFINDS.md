@@ -86,3 +86,15 @@ Date: 2026-12-20. Host-side pass done by PORTOLAN. Artifacts are the plaintext
   IOHIDFamily user-client / HID event path for B), tested on a 27.2.1 device.
 - SMB (132557), Logging (132508), CoreIO (132539), Kernel layout (132416) are
   in kernel-proper text (`__TEXT_EXEC` outside kexts) — not diffed in this pass.
+
+## Active attempt: `src/compression/decmpfs_kread.{h,m}`
+
+Hypothesis: the 27.3 rewrite of `AppleFSCompressionTypeZlib` text+0x5404 added
+pointer/length validation around the decode tail; 27.2.1 trusts the decmpfs
+header's `uncompressed_size` against a shorter zlib stream and may return
+partially-uninitialised pages. `decmpfs_kread_probe()` creates inline (type 3)
+decmpfs files whose xattr carries a crafted header + short/truncated zlib
+payload, reads them back through the kernel decmpfs path and scans the
+returned buffer for kernel-pointer-shaped qwords. Called from the Bug Finder
+button after `bf_run_hunt()`. Logs xattr errno if the sandbox/FS refuses it.
+Not verified on device — this is the first trigger attempt for the bug.

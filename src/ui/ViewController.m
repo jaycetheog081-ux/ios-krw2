@@ -2,6 +2,7 @@
 #import "LogTextView.h"
 #import "yh_kernel.h"
 #import "../bugfinder/bf.h"
+#import "../compression/decmpfs_kread.h"
 #import <AVFoundation/AVFoundation.h>
 
 void h5_attach_and_show(void);
@@ -256,6 +257,9 @@ static void out_line(const char *s) {
     out_line("Bug Finder: 扫描中…");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         bf_run_hunt(NULL);
+        // Active attempt at the Compression (CVE-2026-132470/112411) leak:
+        // crafted inline-decmpfs files -> AppleFSCompressionTypeZlib -> scan.
+        decmpfs_kread_probe();
     });
 }
 
