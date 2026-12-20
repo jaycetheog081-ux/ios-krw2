@@ -22,7 +22,7 @@ settings:
       - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/include
       - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/choma-include
       - $(SRCROOT)/third_party/darksword/XPF/external/ChOma/src
-    OTHER_LDFLAGS: -lcompression -lz -Wl,-undefined,dynamic_lookup
+    OTHER_LDFLAGS: -lcompression -lz -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework IOSurface -framework IOKit -framework CoreFoundation -Wl,-undefined,dynamic_lookup
 targets:
   ios-krw2:
     type: application

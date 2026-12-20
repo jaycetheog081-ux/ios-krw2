@@ -16,6 +16,7 @@
 #import <unistd.h>
 
 #import "yh_kernel.h"
+#import "../ave/dp_ave_bridge.h"
 #import "../kexploit/kexploit_opa334.h"
 #import "../kexploit/krw.h"
 #import "../kexploit/kutils.h"
@@ -2460,6 +2461,18 @@ void yh_on_kernel_ready(uint64_t base, uint64_t slide) {
 
 int ds_run(void) {
     log_write("[ds] enter kexploit\n");
+
+    // KRW backend order:
+    //   1. DopaminePlus AVE (AppleAVE2 CVE-2026-112466 kread / CVE-2026-112470 kwrite)
+    //      copied into src/ave/ — dp_ave_run() selects it when kread reports ready.
+    //   2. legacy darksword/opa334 chain (kexploit_opa334) as fallback.
+    if (dp_ave_run() == 0) {
+        yh_on_kernel_ready(0, 0);
+        log_write("[ds] KRW backend = DopaminePlus AVE (AppleAVE2)\n");
+        return 0;
+    }
+    log_write("[ds] DopaminePlus AVE backend unavailable — falling back to kexploit_opa334\n");
+
     int rc = kexploit_opa334();
     char b[96];
     snprintf(b, sizeof(b), "[ds] kexploit rc=%d\n", rc);
