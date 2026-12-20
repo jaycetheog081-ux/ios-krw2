@@ -1,6 +1,7 @@
 #import "ViewController.h"
 #import "LogTextView.h"
 #import "yh_kernel.h"
+#import "../bugfinder/bf.h"
 #import <AVFoundation/AVFoundation.h>
 
 void h5_attach_and_show(void);
@@ -37,6 +38,7 @@ static int   g_espBoxN = 0;
 @property (nonatomic, assign) NSInteger picked;
 @property (nonatomic, assign) BOOL running;
 @property (nonatomic, strong) UIButton *espBtn;
+@property (nonatomic, strong) UIButton *bugBtn;
 @property (nonatomic, strong) UIWindow *espWin;
 @property (nonatomic, strong) ESPView *espView;
 @property (nonatomic, strong) CADisplayLink *espLink;
@@ -99,6 +101,16 @@ static void out_line(const char *s) {
     self.espBtn.layer.cornerRadius = 8;
     [self.espBtn addTarget:self action:@selector(espTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.espBtn];
+
+    self.bugBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.bugBtn setTitle:@"Bug Finder" forState:UIControlStateNormal];
+    [self.bugBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.bugBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    self.bugBtn.backgroundColor = [UIColor colorWithRed:0.80 green:0.42 blue:0.10 alpha:1.0];
+    self.bugBtn.layer.cornerRadius = 8;
+    [self.bugBtn addTarget:self action:@selector(bugTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.bugBtn];
+
     self.bgTask = UIBackgroundTaskInvalid;
 
     // 滚轮选择面板（默认藏屏幕下方）
@@ -135,7 +147,10 @@ static void out_line(const char *s) {
     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
     CGFloat margin = 12;
     CGFloat bottom = 70;
-    self.espBtn.frame = CGRectMake(margin, h - bottom - 44, w - margin * 2, 36);
+    CGFloat btnY = h - bottom - 44;
+    CGFloat btnW = (w - margin * 3) / 2;
+    self.espBtn.frame = CGRectMake(margin, btnY, btnW, 36);
+    self.bugBtn.frame = CGRectMake(margin * 2 + btnW, btnY, btnW, 36);
     self.log.frame = CGRectMake(margin, 58, w - margin * 2, h - bottom - 44 - 58 - 4);
 
     CGFloat y = h - bottom;
@@ -235,6 +250,13 @@ static void out_line(const char *s) {
         [self.espBtn setTitle:@"启动透视" forState:UIControlStateNormal];
         out_line("透视已停止");
     }
+}
+
+- (void)bugTapped {
+    out_line("Bug Finder: 扫描中…");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        bf_run_hunt(NULL);
+    });
 }
 
 - (void)espTick {
